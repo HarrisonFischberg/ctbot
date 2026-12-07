@@ -66,8 +66,6 @@ def test_one_proposal_at_a_time_then_a_yes_benches_the_strategy_on_main_only(tmp
     v = load(s.strategies_file.with_name("variants.toml"))[0]
     assert promote.active(Settings.from_env(book_env({}, s.paper_ledger_path, v))) == {"bench": {}, "lessons": {}, "rules": frozenset()}
 
-    orb = {"scoreboard": {"orb": LOSING}}
-    assert promote.propose(s, orb, NOW + timedelta(days=13)) is None  # cooling off after a promotion
     assert promote.propose(s, JOURNAL, NOW + timedelta(days=15)) is None  # vwap_revert is already benched
     assert promote.review(s, NOW + timedelta(days=29)) == []
     [ended] = promote.review(s, NOW + timedelta(days=30))
@@ -201,7 +199,6 @@ def test_auto_mode_applies_the_change_itself_and_harold_can_undo_it(tmp_path, mo
     item = promote.propose(s, JOURNAL, NOW, approve=True)
     assert item["status"] == "active" and "vwap_revert" in promote.active(s)["bench"]
     assert [r["action"] for r in learn.history(learn.learning_dir(s))] == ["propose", "promote"]
-    assert promote.propose(s, {"scoreboard": {"orb": LOSING}}, NOW + timedelta(days=1), approve=True) is None  # still one at a time
     with pytest.raises(ValueError):
         promote.undo(s, "nope", NOW)
     assert promote.undo(s, item["id"], NOW + timedelta(days=2))["why_ended"] == "undone by you"
@@ -283,3 +280,69 @@ def test_the_paper_cycle_gives_a_promoted_rule_its_sleeve(tmp_path, monkeypatch)
     c.strategies = [replace(ws, mode="shadow") for ws in c.strategies]  # benched: no cash is held for it
     run_cycle(c, state, now)
     assert state.sleeves == {}
+
+
+def test_a_bench_is_judged_by_its_own_ideas_not_by_the_whole_account(tmp_path):
+    s = _settings(tmp_path)
+    learn.learning_dir(s).mkdir(parents=True)
+    _lesson(s, NOW - timedelta(days=40))
+    first = promote.propose(s, JOURNAL, NOW, approve=True)
+    orb = {"scoreboard": {"orb": LOSING}, "lessons": {"L1": {"n": 35, "avg_bps": 20.0, "t": 3.0}}}
+    second = promote.propose(s, orb, NOW + timedelta(days=1), approve=True)
+    assert second["target"] == "orb"  # a second loser is cut the next night: no cooling-off between benches
+    lesson = promote.propose(s, orb, NOW + timedelta(days=2), approve=True)
+    assert lesson["kind"] == "lesson"  # nor does a bench make a lesson wait
+    two = [{"id": i, "text": "skip late orb", "models": ["orb"], "created": (NOW - timedelta(days=40)).isoformat()} for i in ("L1", "L2")]
+    learn._save(learn.learning_dir(s), two)
+    more = {**orb, "lessons": {"L2": orb["lessons"]["L1"]}}
+    assert promote.propose(s, more, NOW + timedelta(days=3)) is None  # but a second lesson waits out the cooling-off
+    assert promote.candidates(s, more, NOW + timedelta(days=3))[-1]["target"] == "L2"
+
+    data = s.paper_ledger_path.parent
+    _equity(data / "equity_history.jsonl", [0.0] + [-0.01, -0.012] * 6)  # main trails base badly for 12 days
+    _equity(data / "variants" / "base" / "equity_history.jsonl", [0.0] * 13)
+    ended = promote.review(s, NOW + timedelta(days=5), JOURNAL)
+    assert [x["kind"] for x in ended] == ["lesson"]  # the whole-account test ends the lesson and leaves both benches on
+    back = {"scoreboard": {"vwap_revert": {"n": 30, "avg_bps": 12.0, "p": 0.8, "losing": False},
+                           "orb": {"n": 29, "avg_bps": 12.0, "p": None, "losing": False}}}
+    [ended] = promote.review(s, NOW + timedelta(days=6), back)  # 30+ recent ideas making money again: orb's 29 are too few
+    assert ended["id"] == first["id"] and ended["status"] == "expired" and "+0.12%" in ended["why_ended"]
+    assert set(promote.active(s)["bench"]) == {"orb"}
+
+
+def test_a_grid_rule_qualifies_on_the_holdout_and_comes_off_when_it_loses_on_main(tmp_path, monkeypatch):
+    from ctbot.library import factory
+
+    s = _settings(tmp_path)
+    cand = lambda fam, **h: {"family": fam, "universe": "stocks", "filter": "any", "giveback": 0.08, "max_hold": 5,  # noqa: E731
+                             "holdout": {"trades": 80, "avg_trade": 0.02, "sharpe": 0.9, **h}}
+    report = {"live": ["fx_a", "fx_b", "fx_weak", "fx_few", "ag_x"],
+              "candidates": {"fx_a": cand("rsi2"), "fx_b": cand("orb", sharpe=1.2), "fx_weak": cand("nr7", sharpe=0.49),
+                             "fx_few": cand("gap", trades=29), "ag_x": cand("ag_x", sharpe=3.0)}}
+    monkeypatch.setattr(factory, "load_report", lambda path=None: report)
+    monkeypatch.setattr(promote.variants, "summary", lambda settings: [])
+    # the strongest holdout first; a thin or weak holdout does not count, and the agent's rules never do
+    assert [c["target"] for c in promote.candidates(s, {}, NOW)] == ["fx_b", "fx_a"]
+
+    def lost(ledger, name, n):
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        fills = []
+        for i in range(n):
+            ts = (NOW + timedelta(days=i)).isoformat()
+            fills += [{"symbol": "SPY", "side": "buy", "quantity": 1, "price": 100.0, "tag": name, "ts": ts},
+                      {"symbol": "SPY", "side": "sell", "quantity": 1, "price": 95.0, "tag": "stop_loss", "ts": ts[:-6] + "+00:01"}]
+        ledger.write_text(json.dumps({"fills": fills}))
+
+    s.strategies_file.with_name("variants.toml").write_text('[factory]\nstrategies = "factory"\n')
+    lost(s.paper_ledger_path.parent / "variants" / "factory" / "paper_ledger.json", "fx_b", 3)
+    assert [c["target"] for c in promote.candidates(s, {}, NOW)] == ["fx_a"]  # losing in the factory account: not on the holdout alone
+
+    item = promote.propose(s, {}, NOW, approve=True)
+    assert item["target"] == "fx_a" and "Sharpe 0.90" in item["evidence"]
+    _equity(s.paper_ledger_path.parent / "equity_history.jsonl", [0.0] + [-0.01, -0.012] * 6)
+    _equity(s.paper_ledger_path.parent / "variants" / "base" / "equity_history.jsonl", [0.0] * 13)
+    lost(s.paper_ledger_path, "fx_a", 2)
+    assert promote.review(s, NOW + timedelta(days=5)) == []  # main trailing base does not end a 10% sleeve, nor do two losses
+    lost(s.paper_ledger_path, "fx_a", 3)
+    [ended] = promote.review(s, NOW + timedelta(days=6))
+    assert ended["why_ended"] == "its 3 closed trades on the main account lost $15"
