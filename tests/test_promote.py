@@ -328,9 +328,10 @@ def test_a_grid_rule_qualifies_on_the_holdout_and_comes_off_when_it_loses_on_mai
         ledger.parent.mkdir(parents=True, exist_ok=True)
         fills = []
         for i in range(n):
-            ts = (NOW + timedelta(days=i)).isoformat()
-            fills += [{"symbol": "SPY", "side": "buy", "quantity": 1, "price": 100.0, "tag": name, "ts": ts},
-                      {"symbol": "SPY", "side": "sell", "quantity": 1, "price": 95.0, "tag": "stop_loss", "ts": ts[:-6] + "+00:01"}]
+            ts = NOW + timedelta(days=i, hours=1)
+            fills += [{"symbol": "SPY", "side": "buy", "quantity": 1, "price": 100.0, "tag": name, "ts": ts.isoformat()},
+                      {"symbol": "SPY", "side": "sell", "quantity": 1, "price": 95.0, "tag": "stop_loss",
+                       "ts": (ts + timedelta(hours=1)).isoformat()}]
         ledger.write_text(json.dumps({"fills": fills}))
 
     s.strategies_file.with_name("variants.toml").write_text('[factory]\nstrategies = "factory"\n')
@@ -345,4 +346,6 @@ def test_a_grid_rule_qualifies_on_the_holdout_and_comes_off_when_it_loses_on_mai
     assert promote.review(s, NOW + timedelta(days=5)) == []  # main trailing base does not end a 10% sleeve, nor do two losses
     lost(s.paper_ledger_path, "fx_a", 3)
     [ended] = promote.review(s, NOW + timedelta(days=6))
-    assert ended["why_ended"] == "its 3 closed trades on the main account lost $15"
+    assert ended["why_ended"] == "its 3 trades closed on the main account since averaged -5.00%"
+    again = promote.propose(s, {}, NOW + timedelta(days=40), approve=True)  # past the block, it gets a fresh start:
+    assert again["target"] == "fx_a" and promote.review(s, NOW + timedelta(days=41)) == []  # the old losses do not end it

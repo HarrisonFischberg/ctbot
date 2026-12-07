@@ -16,7 +16,8 @@
   holdout years the selection never saw: HOLDOUT_TRADES+ trades, a positive average and a Sharpe of
   HOLDOUT_SHARPE+, with no losing record in the factory book. The factory book holds five positions
   for weeks, so the closed-trade bar alone takes years to reach. The research agent's rules (ag_*)
-  never qualify on the holdout: Claude has read about those years, so only forward trades count.
+  never qualify on the holdout: Claude has read about those years, so only forward trades count. (This makes the holdout
+  a gate for main, where the factory uses it only as a sanity check after selection.)
 
 A qualifying change becomes a proposal in data/learning/promotions.json. With PROMOTE_AUTO on (the
 default since 2026-11-19, Harold's choice) the nightly run approves it itself; with PROMOTE_AUTO=false
@@ -32,7 +33,8 @@ they are judged on the whole account against the base book (the control, which n
 promotions): undone when main falls behind base by more than luck (t below CHECK_T over
 CHECK_MIN_DAYS+ days), with COOL_DAYS between two of them so each effect can be read. That
 whole-account test is far too noisy for one strategy or one 10% sleeve (two books differ by ~70 bps a
-day from luck alone), which is why it no longer ends benches and rules. Only main reads this file: a variant book's own folder has none.
+day from luck alone), which is why it no longer ends benches and rules. Benches and rules can land
+during a lesson's or setting's trial and blur its whole-account reading; that test already errs toward undoing. Only main reads this file: a variant book's own folder has none.
 
 shortcut: test books that differ by an env setting are not promoted; add them when one gets near the bar.
 """
@@ -149,14 +151,14 @@ def candidates(settings: Any, journal: dict[str, Any], now: datetime) -> list[di
     rep = factory.load_report() or {}
     record, held_out = _factory_record(settings, books), []
     for name in sorted(rep.get("live", [])):
-        c, s = rep["candidates"][name], record.get(name) or {"closed": 0, "pnl": 0.0, "avg_ret": 0.0}
+        c, s = rep.get("candidates", {}).get(name) or {}, record.get(name) or {"closed": 0, "pnl": 0.0, "avg_ret": 0.0}
         h = c.get("holdout") or {}
         title = f"Let the factory rule {name} trade on the main account with up to {RULE_PCT:.0%} of it"
         if s["closed"] >= MIN_RULE_TRADES and s["pnl"] > 0 and s["avg_ret"] > 0:
             out.append({"kind": "rule", "target": name, "title": title,
                         "evidence": f"in the factory test account its {s['closed']} closed trades averaged "
                                     f"{s['avg_ret']:+.2%} each and it still passes the nightly backtest"})
-        elif (not factory._agent(c) and h.get("trades", 0) >= HOLDOUT_TRADES and (h.get("avg_trade") or 0) > 0
+        elif (c.get("family") and not factory._agent(c) and h.get("trades", 0) >= HOLDOUT_TRADES and (h.get("avg_trade") or 0) > 0
               and h.get("sharpe", 0) >= HOLDOUT_SHARPE and not (s["closed"] >= MIN_AFTER and s["pnl"] < 0)):
             held_out.append((-h["sharpe"], {"kind": "rule", "target": name, "title": title,
                              "evidence": f"on the years its selection never saw (2023 on) its {h['trades']} trades averaged "
@@ -326,6 +328,20 @@ def _main_vs_base(settings: Any, since: str) -> tuple[int, float]:
     return len(d), (stat(d)["t"] or 0.0)
 
 
+def _since(fills: list[dict[str, Any]], item: dict[str, Any]) -> list[float]:
+    """Returns of the rule's trades closed on main since this promotion (an earlier promotion's losses do not
+    count against a new one).
+    shortcut: fills pair first-in-first-out per symbol, so a sell can be credited to another strategy's buy of
+    the same stock; give each sleeve its own lots if rules and Claude's ideas start sharing symbols often."""
+    from ctbot import track_record
+
+    try:
+        since = datetime.fromisoformat(item["decided"])
+        return track_record.returns_by_model(fills, since if since.tzinfo else since.replace(tzinfo=UTC)).get(item["target"], [])
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
 def review(settings: Any, now: datetime, journal: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """End the active promotions that ran out or stopped paying, and the proposal nobody answered;
     returns the ones ended. `journal` is tonight's, for the scoreboard a bench is judged on.
@@ -337,7 +353,10 @@ def review(settings: Any, now: datetime, journal: dict[str, Any] | None = None) 
     items = load(settings)
     live_rules = set((factory.load_report() or {}).get("live", []))
     board = (journal or {}).get("scoreboard") or {}
-    on_main = _record(settings.paper_ledger_path)
+    try:
+        fills = json.loads(settings.paper_ledger_path.read_text()).get("fills", [])
+    except (OSError, ValueError, AttributeError):
+        fills = []
     ended = []
     for x in items:
         if x["status"] == "proposed" and _age(x["proposed"], now) >= timedelta(days=PROPOSAL_DAYS):
@@ -356,8 +375,9 @@ def review(settings: Any, now: datetime, journal: dict[str, Any] | None = None) 
             _end(settings, x, "undone", "the rule stopped winning in its nightly replay", now)
         elif x["kind"] == "rule" and x["target"] not in index_rules.NAMES and x["target"] not in live_rules:
             _end(settings, x, "undone", "the rule no longer passes the nightly backtest", now)
-        elif (x["kind"] == "rule" and (r := on_main.get(x["target"])) and r["closed"] >= MIN_AFTER and r["pnl"] < 0):
-            _end(settings, x, "undone", f"its {r['closed']} closed trades on the main account lost ${-r['pnl']:,.0f}", now)
+        elif (x["kind"] == "rule" and x["target"] not in index_rules.NAMES  # index rules: index_rules.keep, above
+              and len(r := _since(fills, x)) >= MIN_AFTER and sum(r) < 0):
+            _end(settings, x, "undone", f"its {len(r)} trades closed on the main account since averaged {sum(r) / len(r):+.2%}", now)
         elif x["kind"] in WHOLE_ACCOUNT and days >= CHECK_MIN_DAYS and t < CHECK_T:
             _end(settings, x, "undone", f"main fell behind the base account over the {days} days since (t {t:.1f})", now)
         else:
