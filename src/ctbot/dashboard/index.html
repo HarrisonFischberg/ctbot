@@ -2255,7 +2255,7 @@ main:focus { outline: none; }
     if (!b) return;
     const yes = !!b.dataset.yes, undo = !!b.dataset.undo;
     if (undo && !confirm("Undo this change on your main practice account?\n\nIt won't be applied again for 30 days.")) return;
-    if (yes && !confirm("Approve this change for your main practice account?\n\nPaper money only. It is undone automatically if the account falls behind the unchanged one.")) return;
+    if (yes && !confirm("Approve this change for your main practice account?\n\nPaper money only. It is undone automatically if it stops paying.")) return;
     b.disabled = true;
     const [ok, j] = await api("/api/promotions/decide", undo ? { id: b.dataset.promo, undo: true } : { id: b.dataset.promo, approve: yes });
     if (!ok) { b.disabled = false; return toast("Not saved: " + (j.error || "error"), true); }

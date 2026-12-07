@@ -10,20 +10,31 @@
 * setting: a settings-test book that differs from main only in its Autopilot numbers and is "better"
   than main (variants._vs_main) over SETTING_MIN_DAYS gives main those numbers.
 
-* rule: a factory rule that is still on the factory's live list and made money over MIN_RULE_TRADES
-  closed trades in the factory paper book (forward results, the only test Claude's hindsight and the
-  backtest cannot leak into) trades on main too, in its own sleeve of RULE_PCT of the account, at
-  most MAX_RULES of them.
+* rule: a factory rule that is still on the factory's live list trades on main too, in its own sleeve
+  of RULE_PCT of the account, at most MAX_RULES of them, once it has either made money over
+  MIN_RULE_TRADES closed trades in the factory paper book, or (grid rules only) held up on the
+  holdout years the selection never saw: HOLDOUT_TRADES+ trades, a positive average and a Sharpe of
+  HOLDOUT_SHARPE+, with no losing record in the factory book. The factory book holds five positions
+  for weeks, so the closed-trade bar alone takes years to reach. The research agent's rules (ag_*)
+  never qualify on the holdout: Claude has read about those years, so only forward trades count. (This makes the holdout
+  a gate for main, where the factory uses it only as a sanity check after selection.)
 
 A qualifying change becomes a proposal in data/learning/promotions.json. With PROMOTE_AUTO on (the
 default since 2026-11-19, Harold's choice) the nightly run approves it itself; with PROMOTE_AUTO=false
 nothing happens until Harold approves it (dashboard, or `ctbot-learn approve <id>`). Either way he
-can undo an active one (dashboard, or `ctbot-learn undo <id>`). One proposal at a time, COOL_DAYS
-between promotions so each effect can be read, and a declined or undone change is not proposed
-again for BLOCK_DAYS. The base book never gets promotions: it is the control, and an active
-promotion is undone when main falls behind base by more than luck (t below CHECK_T over
-CHECK_MIN_DAYS+ days) or when the guard deletes its lesson. Every step is a line in the lessons'
-hash-chained history. Only main reads this file: a variant book's own folder has none.
+can undo an active one (dashboard, or `ctbot-learn undo <id>`). One proposal a night, and a declined
+or undone change is not proposed again for BLOCK_DAYS. Every step is a line in the lessons'
+hash-chained history.
+
+How an active change is judged. A bench and a rule are judged by their own trades: a bench ends
+early when the strategy's recent approved ideas turn positive again, a rule when its closed trades
+on main lose or it drops off its list. A lesson and a setting change every trade main makes, so
+they are judged on the whole account against the base book (the control, which never gets
+promotions): undone when main falls behind base by more than luck (t below CHECK_T over
+CHECK_MIN_DAYS+ days), with COOL_DAYS between two of them so each effect can be read. That
+whole-account test is far too noisy for one strategy or one 10% sleeve (two books differ by ~70 bps a
+day from luck alone), which is why it no longer ends benches and rules. Benches and rules can land
+during a lesson's or setting's trial and blur its whole-account reading; that test already errs toward undoing. Only main reads this file: a variant book's own folder has none.
 
 shortcut: test books that differ by an env setting are not promoted; add them when one gets near the bar.
 """
@@ -49,7 +60,9 @@ MIN_FLIPS, LESSON_MIN_AGE_DAYS, MAX_PROMOTED_LESSONS = 30, 28, 3
 SETTING_MIN_DAYS = 40
 BENCH_DAYS, COOL_DAYS, BLOCK_DAYS = 30, 14, 30
 CHECK_MIN_DAYS, CHECK_T = 10, -2.0
-MIN_RULE_TRADES, RULE_PCT, MAX_RULES = 15, 0.10, 2
+MIN_RULE_TRADES, RULE_PCT, MAX_RULES = 15, 0.10, 4
+HOLDOUT_TRADES, HOLDOUT_SHARPE, MIN_AFTER = 30, 0.5, 3
+WHOLE_ACCOUNT = ("lesson", "setting")  # judged on main vs base; the other kinds on their own trades
 PROPOSAL_DAYS = 14  # an unanswered proposal lapses, so stale evidence is never approved and the queue moves
 SETTING_KEYS = ("max_loss_pct", "giveback_pct", "min_confidence")
 KEYS = {"id", "kind", "target", "title", "evidence", "status", "proposed", "decided", "ended", "why_ended", "undo"}
@@ -133,12 +146,24 @@ def candidates(settings: Any, journal: dict[str, Any], now: datetime) -> list[di
         rows = variants.summary(settings)
     except (ValueError, OSError):
         books, rows = {}, []
-    for name, s in sorted(_factory_record(settings, books).items()):
+    from ctbot.library import factory
+
+    rep = factory.load_report() or {}
+    record, held_out = _factory_record(settings, books), []
+    for name in sorted(rep.get("live", [])):
+        c, s = rep.get("candidates", {}).get(name) or {}, record.get(name) or {"closed": 0, "pnl": 0.0, "avg_ret": 0.0}
+        h = c.get("holdout") or {}
+        title = f"Let the factory rule {name} trade on the main account with up to {RULE_PCT:.0%} of it"
         if s["closed"] >= MIN_RULE_TRADES and s["pnl"] > 0 and s["avg_ret"] > 0:
-            out.append({"kind": "rule", "target": name,
-                        "title": f"Let the factory rule {name} trade on the main account with up to {RULE_PCT:.0%} of it",
+            out.append({"kind": "rule", "target": name, "title": title,
                         "evidence": f"in the factory test account its {s['closed']} closed trades averaged "
                                     f"{s['avg_ret']:+.2%} each and it still passes the nightly backtest"})
+        elif (c.get("family") and not factory._agent(c) and h.get("trades", 0) >= HOLDOUT_TRADES and (h.get("avg_trade") or 0) > 0
+              and h.get("sharpe", 0) >= HOLDOUT_SHARPE and not (s["closed"] >= MIN_AFTER and s["pnl"] < 0)):
+            held_out.append((-h["sharpe"], {"kind": "rule", "target": name, "title": title,
+                             "evidence": f"on the years its selection never saw (2023 on) its {h['trades']} trades averaged "
+                                         f"{h['avg_trade']:+.2%} each (Sharpe {h['sharpe']:.2f}) and it still passes the nightly backtest"}))
+    out += [c for _, c in sorted(held_out, key=lambda x: x[0])]  # the strongest holdout first
     from ctbot.library import index_rules
 
     held = {index_rules.parts(n)[0] for n in active(settings)["rules"] if n in index_rules.NAMES}
@@ -163,22 +188,22 @@ def candidates(settings: Any, journal: dict[str, Any], now: datetime) -> list[di
     return out
 
 
-def _factory_record(settings: Any, books: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """rule -> its closed-trade record in the factory paper book(s), for rules on tonight's live list."""
+def _record(ledger: Path) -> dict[str, dict[str, Any]]:
+    """model -> its closed-trade record in one book's ledger; none when the ledger cannot be read."""
     from ctbot.dashboard.state import model_stats
-    from ctbot.library import factory
 
-    live = set((factory.load_report() or {}).get("live", []))
+    try:
+        return {s["model"]: s for s in model_stats(json.loads(ledger.read_text()).get("fills", []), {})}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _factory_record(settings: Any, books: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """rule -> its closed-trade record in the factory paper book(s)."""
     out: dict[str, dict[str, Any]] = {}
     for v in books.values():
-        if v.strategies != "factory":
-            continue
-        try:
-            ledger = settings.paper_ledger_path.parent / variants.ROOT_NAME / v.name / "paper_ledger.json"
-            fills = json.loads(ledger.read_text()).get("fills", [])
-        except (OSError, ValueError):
-            continue
-        out.update({s["model"]: s for s in model_stats(fills, {}) if s["model"] in live})
+        if v.strategies == "factory":
+            out.update(_record(settings.paper_ledger_path.parent / variants.ROOT_NAME / v.name / "paper_ledger.json"))
     return out
 
 
@@ -210,20 +235,20 @@ def _age(ts: str | None, now: datetime) -> timedelta:
 
 
 def propose(settings: Any, journal: dict[str, Any], now: datetime, approve: bool = False) -> dict[str, Any] | None:
-    """Add at most one proposal; None while one is waiting, inside the cooling-off, or nothing qualifies.
-    `approve` (PROMOTE_AUTO) applies it at once."""
+    """Add at most one proposal; None while one is waiting or nothing qualifies. A lesson or setting also
+    waits out the cooling-off after the last one. `approve` (PROMOTE_AUTO) applies it at once."""
     items = load(settings)
     if any(x["status"] == "proposed" for x in items):
         return None
-    if any(x["status"] != "declined" and x["decided"] and _age(x["decided"], now) < timedelta(days=COOL_DAYS) for x in items):
-        return None
+    cooling = any(x["kind"] in WHOLE_ACCOUNT and x["status"] != "declined" and x["decided"]
+                  and _age(x["decided"], now) < timedelta(days=COOL_DAYS) for x in items)
     # a lapsed proposal (never decided) may come straight back with fresh evidence; everything else waits
     block = {(x["kind"], x["target"]) for x in items if x["status"] == "active"
              or (x["decided"] and x["ended"] and _age(x["ended"], now) < timedelta(days=BLOCK_DAYS))}
     live = active(settings)
     full = {"lesson": len(live["lessons"]) >= MAX_PROMOTED_LESSONS, "rule": len(live["rules"]) >= MAX_RULES}
     for c in candidates(settings, journal, now):
-        if (c["kind"], c["target"]) in block or full.get(c["kind"]):
+        if (c["kind"], c["target"]) in block or full.get(c["kind"]) or (cooling and c["kind"] in WHOLE_ACCOUNT):
             continue
         item = {"id": uuid.uuid4().hex[:8], **c, "status": "proposed", "proposed": now.isoformat(timespec="seconds"),
                 "decided": None, "ended": None, "why_ended": None, "undo": None}
@@ -303,16 +328,35 @@ def _main_vs_base(settings: Any, since: str) -> tuple[int, float]:
     return len(d), (stat(d)["t"] or 0.0)
 
 
-def review(settings: Any, now: datetime) -> list[dict[str, Any]]:
+def _since(fills: list[dict[str, Any]], item: dict[str, Any]) -> list[float]:
+    """Returns of the rule's trades closed on main since this promotion (an earlier promotion's losses do not
+    count against a new one).
+    shortcut: fills pair first-in-first-out per symbol, so a sell can be credited to another strategy's buy of
+    the same stock; give each sleeve its own lots if rules and Claude's ideas start sharing symbols often."""
+    from ctbot import track_record
+
+    try:
+        since = datetime.fromisoformat(item["decided"])
+        return track_record.returns_by_model(fills, since if since.tzinfo else since.replace(tzinfo=UTC)).get(item["target"], [])
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
+def review(settings: Any, now: datetime, journal: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """End the active promotions that ran out or stopped paying, and the proposal nobody answered;
-    returns the ones ended.
-    shortcut: the main-vs-base test reruns nightly on overlapping data and ends every active promotion at once,
-    so a harmless change is undone more often than t < -2 suggests (it errs toward undoing); give each
-    promotion one fixed check date if good changes keep getting undone."""
+    returns the ones ended. `journal` is tonight's, for the scoreboard a bench is judged on.
+    shortcut: the main-vs-base test reruns nightly on overlapping data and ends every active lesson and setting
+    at once, so a harmless one is undone more often than t < -2 suggests (it errs toward undoing); give each
+    one fixed check date if good changes keep getting undone."""
     from ctbot.library import factory, index_rules
 
     items = load(settings)
     live_rules = set((factory.load_report() or {}).get("live", []))
+    board = (journal or {}).get("scoreboard") or {}
+    try:
+        fills = json.loads(settings.paper_ledger_path.read_text()).get("fills", [])
+    except (OSError, ValueError, AttributeError):
+        fills = []
     ended = []
     for x in items:
         if x["status"] == "proposed" and _age(x["proposed"], now) >= timedelta(days=PROPOSAL_DAYS):
@@ -323,13 +367,18 @@ def review(settings: Any, now: datetime) -> list[dict[str, Any]]:
         days, t = _main_vs_base(settings, x["decided"][:10])
         if x["kind"] == "bench" and _age(x["decided"], now) >= timedelta(days=BENCH_DAYS):
             _end(settings, x, "expired", f"{BENCH_DAYS} days are up: it trades again and must re-earn a bench", now)
+        elif (x["kind"] == "bench" and (r := board.get(x["target"])) and r["n"] >= learn.MIN_IDEAS and r["avg_bps"] > 0):
+            _end(settings, x, "expired", f"its {r['n']} recent approved ideas average {r['avg_bps'] / 100:+.2f}% again: it trades again", now)
         elif x["kind"] == "lesson" and _lesson_text(settings, x["target"]) != x.get("text"):
             _end(settings, x, "undone", "the lesson was deleted or reworded", now)
         elif x["kind"] == "rule" and x["target"] in index_rules.NAMES and not index_rules.keep(x["target"], x["decided"][:10]):
             _end(settings, x, "undone", "the rule stopped winning in its nightly replay", now)
         elif x["kind"] == "rule" and x["target"] not in index_rules.NAMES and x["target"] not in live_rules:
             _end(settings, x, "undone", "the rule no longer passes the nightly backtest", now)
-        elif days >= CHECK_MIN_DAYS and t < CHECK_T:
+        elif (x["kind"] == "rule" and x["target"] not in index_rules.NAMES  # index rules: index_rules.keep, above
+              and len(r := _since(fills, x)) >= MIN_AFTER and sum(r) < 0):
+            _end(settings, x, "undone", f"its {len(r)} trades closed on the main account since averaged {sum(r) / len(r):+.2%}", now)
+        elif x["kind"] in WHOLE_ACCOUNT and days >= CHECK_MIN_DAYS and t < CHECK_T:
             _end(settings, x, "undone", f"main fell behind the base account over the {days} days since (t {t:.1f})", now)
         else:
             continue

@@ -493,9 +493,10 @@ def main(argv: list[str] | None = None) -> None:
 
         now = datetime.now(UTC)
         if args.cmd == "promote":
-            for x in promote.review(s, now):
+            latest = previous(journal_dir(s), date.max) or {}
+            for x in promote.review(s, now, latest):
                 print(f"ended: {x['title']} ({x['why_ended']})")
-            new = promote.propose(s, previous(journal_dir(s), date.max) or {}, now, approve=promote.auto())
+            new = promote.propose(s, latest, now, approve=promote.auto())
             print(f"{new['status']} {new['id']}: {new['title']} ({new['evidence']})" if new else "promotions: nothing new to propose")
         elif args.cmd != "promotions":
             x = promote.undo(s, args.id, now) if args.cmd == "undo" else promote.decide(s, args.id, args.cmd == "approve", now)

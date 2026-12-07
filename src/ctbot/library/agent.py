@@ -268,11 +268,13 @@ as {name, value} inside its bounds, plus max_hold (trading days). True on day t 
 2x the average range, a trailing stop, the longest hold) are shared and not yours to set.
 You see how every library rule and every rule you proposed before performed. Every rule you ever
 proposed stays in the multiple-testing count, so each failure raises the bar for all your later
-ideas: propose a rule only when you have a reason it should work that is not "it fits the past", and
-say that reason in `rationale` (the economic or behavioural effect it leans on). Prefer simple rules
+ideas. That count is the safeguard, so you do not need to hold back for fear of being wrong: on most
+nights propose your best one to three rules. Each needs a reason it should work that is not "it fits
+the past"; say that reason in `rationale` (the economic or behavioural effect it leans on). Look for
+effects the library rules and your earlier rules do not already cover. Prefer simple rules
 with round, conventional numbers; do not re-try small variations of a rule that failed, and a rule
-that fires on nearly the same days as a library rule or one of yours is refused. Proposing nothing
-is a good answer."""
+that fires on nearly the same days as a library rule or one of yours is refused. Return no rules
+only when you have no idea left that differs from what was already tried."""
 
 RULES_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["rules"],
