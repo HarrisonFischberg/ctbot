@@ -287,10 +287,10 @@ def information_coefficient(a: Arrays, scores: np.ndarray, h: int, lo: str, hi: 
         ds = d.date().isoformat()
         if not (lo <= ds <= hi):
             continue
-        s, l = scores[i], y[i]
-        ok = ~np.isnan(s) & ~np.isnan(l)
+        s, outcomes = scores[i], y[i]
+        ok = ~np.isnan(s) & ~np.isnan(outcomes)
         if ok.sum() >= 5:
-            ics.append(pd.Series(s[ok]).rank().corr(pd.Series(l[ok]).rank()))
+            ics.append(pd.Series(s[ok]).rank().corr(pd.Series(outcomes[ok]).rank()))
     if len(ics) < 20:
         return {"ic_mean": None, "ic_t": None, "n": len(ics)}
     arr = np.array(ics)

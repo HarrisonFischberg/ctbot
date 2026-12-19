@@ -224,7 +224,8 @@ def test_dashboard_shows_each_runs_idle_cash(tmp_path):
 
 
 def test_auto_invest_picks_best_winners_one_per_family_and_splits_the_amount():
-    w = lambda r, d, curve=(): {"windows": {"1Y": {"return": r, "worst_drop": d}}, "curve": list(curve)}
+    def w(r, d, curve=()):
+        return {"windows": {"1Y": {"return": r, "worst_drop": d}}, "curve": list(curve)}
     perf = {"a": w(0.30, -0.10), "b": w(0.20, -0.40), "c": w(-0.05, -0.10), "d": w(0.10, -0.02), "e": {}}
     pick = auto_invest.pick
     assert pick(perf, ["a", "b", "c", "d", "e"], 20000, top=2) == {"d": 10000.0, "a": 10000.0}

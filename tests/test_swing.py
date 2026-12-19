@@ -192,7 +192,6 @@ def test_vol_capped_core_holds_other_fund_and_trims_when_vol_rises(halted):
     from pathlib import Path
 
     from ctbot.config import Settings
-    from ctbot.models import Position
     from ctbot.paper.simulator import PaperBroker
     from ctbot.pipeline import Components, run_cycle
     from ctbot.risk.manager import AccountState, RiskManager

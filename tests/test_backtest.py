@@ -9,7 +9,7 @@ T0 = datetime(2026, 10, 13, 13, 30, tzinfo=timezone.utc)  # 9:30 ET
 
 
 def bars(prices, vol=1000):
-    return [Bar("XYZ", T0 + timedelta(minutes=5 * i), o, h, l, c, vol) for i, (o, h, l, c) in enumerate(prices)]
+    return [Bar("XYZ", T0 + timedelta(minutes=5 * i), o, h, low, c, vol) for i, (o, h, low, c) in enumerate(prices)]
 
 
 def test_stop_beats_target_in_same_bar_and_gap_fills_at_open():
