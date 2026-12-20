@@ -204,13 +204,27 @@ def _advance(root, state, stamp, rows):
     _save(root, state, count != len(state["fills"]))
 
 
+async def _candles(feed, markets, timeout=8):
+    """Quiet pairs can go minutes without trades. Refresh the whole batch over REST."""
+    pending = asyncio.gather(*(feed.watch_ohlcv(m, "1h") for m in markets))
+    try:
+        done, _ = await asyncio.wait([pending], timeout=timeout)
+        if done:
+            return pending.result()
+    finally:
+        if not pending.done():
+            pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+    return await asyncio.gather(*(feed.fetch_ohlcv(m, "1h", limit=1) for m in markets))
+
+
 async def _stream(root, state, markets):
     import ccxt.pro as ccxt
 
     feed = ccxt.binanceus({"options": {"defaultType": "spot", "fetchMarkets": {"types": ["spot"]}}})
     try:
         while not _halt(root, state):
-            pending = asyncio.gather(*(feed.watch_ohlcv(m, "1h") for m in markets))
+            pending = asyncio.create_task(_candles(feed, markets))
             try:
                 async with asyncio.timeout(45):
                     while not pending.done():
@@ -221,7 +235,7 @@ async def _stream(root, state, markets):
             finally:
                 if not pending.done():
                     pending.cancel()
-                    await asyncio.gather(pending, return_exceptions=True)
+                await asyncio.gather(pending, return_exceptions=True)
             now = pd.Timestamp.now("UTC")
             stamp = now.floor("h")
             rows = {}

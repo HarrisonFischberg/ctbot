@@ -81,3 +81,21 @@ def test_replay_missed_stop_once(tmp_path, monkeypatch):
     engine._advance(tmp_path, state, stamp, rows)
     assert len(state["fills"]) == 2
     assert state["fills"][-1]["reason"] == "protective stop"
+
+
+def test_quiet_market_refreshes_entire_batch():
+    import asyncio
+
+    class Feed:
+        async def watch_ohlcv(self, market, interval):
+            if market == "SOL/USDT":
+                await asyncio.Event().wait()
+            return ["websocket"]
+
+        async def fetch_ohlcv(self, market, interval, limit):
+            assert interval == "1h" and limit == 1
+            return [market]
+
+    markets = ["BTC/USDT", "SOL/USDT"]
+    assert asyncio.run(engine._candles(Feed(), markets, timeout=0.01)) == [[m] for m in markets]
+    assert asyncio.run(engine._candles(Feed(), markets[:1])) == [["websocket"]]
