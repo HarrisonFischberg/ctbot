@@ -153,6 +153,24 @@ def fills_with_pnl(fills: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _desk_reports() -> dict[str, str]:
+    """Only expose the two public summaries, even when other desk files exist."""
+    reports = Path("reports")
+    result = {}
+    if reports.is_symlink():
+        return result
+    for key in ("brief", "jobs"):
+        path = reports / f"{key}.md"
+        try:
+            if path.is_file() and not path.is_symlink():
+                with path.open(encoding="utf-8", errors="replace") as report:
+                    content = report.read(32769)
+                    result[key] = content[:32768] + ("… [truncated]" if len(content) > 32768 else "")
+        except OSError:
+            continue
+    return result
+
+
 def _research() -> dict[str, Any]:
     """Lab leaderboard, trend sweep and tearsheet list (files written by ctbot-lab/-sweep/-tearsheet)."""
     lab = _read_json(Path("data/lab/leaderboard.json"))
@@ -464,6 +482,7 @@ def build_state(
         "manual_orders": _manual_activity(settings),
         "collective2": _c2(),
         "research": _research(),
+        "desk": _desk_reports(),
         "idea_scores": {k: v for k, v in _read_json(settings.ideas_path.with_name("idea_scores.json")).items()
                         if k in ("generated_at", "scored", "pending", "summary")},
         "models": [

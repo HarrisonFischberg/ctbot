@@ -11,6 +11,8 @@ first.
 > [risk notice](DISCLAIMER.md) before you use it, with paper or real accounts. Not investment
 > advice. All risk is yours.
 
+The optional [crypto trading desk](docs/TRADING_DESK.md) scans public markets, verifies hourly strategies and runs a separate paper account with a kill switch. Its brief and job board appear under Trading.
+
 Free and open source ([MIT](LICENSE)) by [Rare Creatures](https://rarecreatures.app). No accounts,
 no servers of ours, no tracking: your keys and data stay on your machine (or on a server you rent
 yourself, see [Run it on a server](#run-it-on-a-server-recommended-for-all-day-trading)).
