@@ -10,8 +10,8 @@ limits and the main paper account are independent. No exchange login is needed.
 .venv/bin/ctbot-desk engine
 ```
 
-The hunt runs once. The engine stays in the foreground. Open Trading in the
-CTbot dashboard for the latest brief and job board. An empty approval list
+The hunt runs once. The engine stays in the foreground. Open Home or Autopilot in the
+CTbot dashboard for the paper account status, positions, fills, strategy checks and latest brief. An empty approval list
 means the engine will wait. Use another terminal in the same directory to halt.
 
 ```sh

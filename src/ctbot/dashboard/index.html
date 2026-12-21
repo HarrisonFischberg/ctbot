@@ -591,6 +591,7 @@ main:focus { outline: none; }
   <section class="grid" aria-label="Account summary" id="kpis"></section>
 
   <section class="grid" id="cards" style="margin-top:16px">
+    <!--PAPER_DESK-->
     <div data-tab="home trading" class="card span-12 own">
       <h2>What you own <span class="count" id="posCount"></span></h2>
       <div class="own-sum" id="ownSum"></div>
@@ -733,16 +734,6 @@ main:focus { outline: none; }
       <h2>Safety limits</h2>
       <p class="explain">Rules the bot always follows, whatever a strategy or Claude says.</p>
       <dl class="limits" id="limits"></dl>
-    </div>
-
-    <div data-tab="trading" class="card span-12" hidden>
-      <h2>Trading Desk <span class="count">Crypto · separate paper account</span></h2>
-      <div class="scroll" id="deskReports">
-        <pre id="deskBrief" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
-        <details class="tech"><summary>Job board</summary>
-          <pre id="deskJobs" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
-        </details>
-      </div>
     </div>
 
     <div data-tab="trading" class="card span-12">
@@ -2367,10 +2358,7 @@ main:focus { outline: none; }
     toast(`Saved: QQQ gauge ${j.qqq_gate ? "on" : "off"}, aggressive day trading ${j.aggressive ? "on" : "off"}. The bot picks it up next cycle.`);
   });
   function renderAll() {
-    const desk = S.desk || {};
-    $("deskReports").closest(".card").hidden = !(desk.brief || desk.jobs);
-    $("deskBrief").textContent = desk.brief || "Waiting for the first brief.";
-    $("deskJobs").textContent = desk.jobs || "No jobs reported.";
+    window.renderPaperDesk?.(S);
     renderChrome(); renderModes(); renderAutopilot(); renderPromotions(); renderVariants(); renderKpis(); renderIdeas(); renderChart(); renderLimits(); renderPositions();
     renderWatchlist(); renderFills(); renderStrategies(); renderLog(); renderC2(); renderModels(); renderPostmortems(); renderThoughts(); renderFilterScore(); renderLab();
     renderRuns(); renderCatalog(); renderCompare(); renderStressWF(); renderSteps();

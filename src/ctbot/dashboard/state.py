@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import re
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -153,21 +155,101 @@ def fills_with_pnl(fills: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def _desk_reports() -> dict[str, str]:
-    """Only expose the two public summaries, even when other desk files exist."""
+def _desk_file(path: Path, limit: int, *, tail: bool = False) -> tuple[str, float] | None:
+    """Return content and timestamp from the same file across atomic desk updates."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            if tail:
+                stream.seek(max(0, stat.st_size - limit))
+            return stream.read(limit).decode("utf-8", errors="replace"), stat.st_mtime
+    except OSError:
+        return None
+
+
+def _desk_book(text: str, modified: float) -> dict[str, Any]:
+    """Expose only paper totals, open positions and the last ten simulated fills."""
+    def number(value):
+        if type(value) not in (float, int) or not math.isfinite(value):
+            raise ValueError("Invalid desk number")
+        return value
+
+    def label(value):
+        if not isinstance(value, str):
+            raise ValueError("Invalid desk label")
+        return value[:100]
+
+    try:
+        book = json.loads(text)
+        result = {k: number(book[k]) for k in ("equity", "capital", "cash", "peak", "day_start")}
+        result["bar"] = label(book["bar"]) if book["bar"] else None
+        result["positions"] = [
+            dict(id=label(key), market=label(row["market"]),
+                 **{k: number(row[k]) for k in ("size", "mark", "stop")})
+            for key, row in book["positions"].items()
+        ][:3]
+        result["fills"] = [
+            {**{k: label(row[k]) for k in ("time", "market", "side", "reason")},
+             **{k: number(row[k]) for k in ("price", "size", "fees")}}
+            for row in reversed(book["fills"][-10:])
+        ]
+        result["age_s"] = max(0, int(datetime.now(timezone.utc).timestamp() - modified))
+        return result
+    except (ValueError, TypeError, AttributeError, KeyError, OverflowError, RecursionError):
+        return {}
+
+
+def _desk_alerts(reports: Path) -> list[str]:
+    alerts = []
+    for name in ("risk.log", "engine.log"):
+        data = _desk_file(reports / name, 16384, tail=True)
+        if not data:
+            continue
+        for line in data[0].splitlines():
+            stamp, _, message = line.partition(" ")
+            if not re.fullmatch(r"[0-9T:.+-]+", stamp):
+                continue
+            if name == "risk.log" and message.startswith("BLOCK "):
+                alerts.append(line[:180])
+            elif name == "engine.log":
+                # Exception strings may contain request details. Never forward them.
+                if "reconnect in " in message:
+                    alerts.append(f"{stamp} Feed error · reconnecting")
+                elif "skipped stale entries" in message:
+                    alerts.append(f"{stamp} Skipped stale entries")
+    return sorted(alerts, reverse=True)[:10]
+
+
+def _desk_reports() -> dict[str, Any]:
     reports = Path("reports")
-    result = {}
-    if reports.is_symlink():
+    result: dict[str, Any] = {}
+    if reports.is_symlink() or not reports.is_dir():
         return result
     for key in ("brief", "jobs"):
-        path = reports / f"{key}.md"
-        try:
-            if path.is_file() and not path.is_symlink():
-                with path.open(encoding="utf-8", errors="replace") as report:
-                    content = report.read(32769)
-                    result[key] = content[:32768] + ("… [truncated]" if len(content) > 32768 else "")
-        except OSError:
-            continue
+        data = _desk_file(reports / f"{key}.md", 32769)
+        if data:
+            content = data[0]
+            result[key] = content[:32768] + ("… [truncated]" if len(content) > 32768 else "")
+    snapshot = _desk_file(reports / "paper.json", 4 * 1024 * 1024)
+    if snapshot:
+        result.update(_desk_book(*snapshot))
+    research = reports / "research"
+    if not research.is_symlink():
+        scan = _desk_file(research / "map.md", 32768)
+        if scan:
+            result["scan_at"] = datetime.fromtimestamp(scan[1], timezone.utc).isoformat()
+            result["markets"] = [
+                line[:200] for line in scan[0].splitlines()
+                if re.match(r"^[A-Z0-9]+/USDT (trending|ranging|volatile)\b", line)
+            ][:30]
+    # A dangling flag symlink also stops the engine. Never read its target.
+    halted = [name for name in ("kill.flag", "drawdown.flag")
+              if os.path.lexists(reports / name)]
+    alerts = _desk_alerts(reports)
+    if "age_s" in result or halted or alerts:
+        result.update(halted=halted, alerts=alerts)
     return result
 
 

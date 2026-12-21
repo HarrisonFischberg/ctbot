@@ -969,6 +969,7 @@ body[data-tab="trading"] .card > h2::before { content: none !important; }  /* Au
       <button role="tab" data-sub="testing">Testing</button><button role="tab" data-sub="backtests">Backtests</button><button role="tab" data-sub="c2">Outside traders</button>
     </nav>
 
+    <!--PAPER_DESK-->
     <div data-tab="home" class="card span-8 pv">
       <h2>Portfolio value <span class="count" id="eqCount"></span></h2>
       <div class="pv-big" id="pvBig"></div>
@@ -2906,6 +2907,7 @@ body[data-tab="trading"] .card > h2::before { content: none !important; }  /* Au
     toast(`Saved: QQQ gauge ${j.qqq_gate ? "on" : "off"}, aggressive day trading ${j.aggressive ? "on" : "off"}. The bot picks it up next cycle.`);
   });
   function renderAll() {
+    window.renderPaperDesk?.(S);
     renderChrome(); renderModes(); renderTicker(); renderAutopilot(); renderPromotions(); renderVariants(); renderPortfolio(); renderAlloc(); renderIdeas(); renderChart(); renderLimits(); renderPositions();
     renderWatchlist(); renderFills(); renderStrategies(); renderLog(); renderC2(); renderModels(); renderPostmortems(); renderThoughts(); renderFilterScore(); renderLab();
     renderRuns(); renderCatalog(); renderCompare(); renderStressWF(); renderSteps(); applySub();
