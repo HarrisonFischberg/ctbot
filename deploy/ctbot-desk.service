@@ -1,0 +1,18 @@
+[Unit]
+Description=CTbot hourly public feed and isolated paper portfolio
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=ctbot
+WorkingDirectory=/home/ctbot/ctbot
+ExecStart=/home/ctbot/ctbot/.venv/bin/ctbot-desk engine
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+Environment=CTBOT_MODE=paper LIVE_TRADING_ENABLED=false
+
+[Install]
+WantedBy=multi-user.target

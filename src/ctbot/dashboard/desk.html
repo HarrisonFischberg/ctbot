@@ -1,0 +1,113 @@
+<style>
+#paperDesk { min-width:0; font-size:13px; color:var(--ink-2); }
+#paperDesk .desk-status { display:flex; flex-wrap:wrap; gap:8px 20px; align-items:center; margin:0 0 14px; }
+#paperDesk .desk-status b { color:var(--ink); }
+#paperDesk .desk-status b::before { content:""; display:inline-block; width:8px; height:8px; margin-right:7px; border-radius:50%; background:var(--muted); }
+#paperDesk b.good::before { background:#149564; }
+#paperDesk b.warn::before { background:var(--crit,#c16332); }
+#deskMetrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:12px; margin:12px 0; }
+#deskMetrics strong { display:block; color:var(--ink); font:600 21px/1.4 var(--sans,system-ui); font-variant-numeric:tabular-nums; }
+#paperDesk details { border-top:1px solid var(--line); margin-top:12px; padding-top:10px; }
+#paperDesk summary { color:var(--ink); cursor:pointer; font-weight:600; }
+#paperDesk pre { font:inherit; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.55; }
+#paperDesk .desk-table { overflow:auto; max-width:100%; }
+#paperDesk table { width:100%; white-space:nowrap; font-variant-numeric:tabular-nums; }
+#paperDesk th, #paperDesk td { text-align:left; padding:7px 12px 7px 0; }
+#paperDesk h3 { font:600 14px var(--sans,system-ui); margin:14px 0 5px; }
+#paperDesk .desk-note { line-height:1.6; overflow-wrap:anywhere; }
+</style>
+<div data-tab="home trading" data-sub="overview" class="card span-12 full" id="paperDesk" hidden>
+  <h2>Paper trading <span class="count" id="deskMode"></span></h2>
+  <div class="desk-status"><b id="deskStock"></b><b id="deskCrypto"></b><span id="deskAge"></span></div>
+  <div id="deskMetrics"></div>
+  <div class="desk-note" id="deskScan"></div>
+  <div id="deskPositions" class="desk-table"></div>
+  <details><summary id="deskResearch"></summary>
+    <pre id="deskMarkets"></pre>
+    <div id="deskJobs" class="desk-table"></div>
+  </details>
+  <details><summary>Recent fills and risk alerts</summary>
+    <div id="deskFills" class="desk-table"></div>
+    <pre id="deskAlerts"></pre>
+  </details>
+  <details><summary>Latest brief</summary><pre id="deskBrief"></pre></details>
+</div>
+<script>
+window.renderPaperDesk = function(state) {
+  const d = state.desk || {}, el = id => document.getElementById(id);
+  el("paperDesk").hidden = !Object.keys(d).length;
+  if (el("paperDesk").hidden) return;
+  const text = (id, value) => { el(id).textContent = value; };
+  const num = (n, digits = 2) => Number.isFinite(n) ? n.toLocaleString("en-US", {
+    minimumFractionDigits: Math.min(2, digits), maximumFractionDigits: digits
+  }) : "—";
+  const time = stamp => {
+    const t = Date.parse(stamp);
+    return Number.isFinite(t) ? new Date(t).toLocaleString(undefined, {
+      month:"short", day:"numeric", hour:"numeric", minute:"2-digit", timeZoneName:"short"
+    }) : "pending";
+  };
+  function status(id, label, ok) {
+    text(id, label);
+    el(id).className = ok ? "good" : "warn";
+  }
+  function table(id, title, columns, rows) {
+    const box = el(id), key = JSON.stringify(rows);
+    if (box.dataset.rows === key) return;
+    box.dataset.rows = key;
+    box.replaceChildren();
+    if (!rows.length) return;
+    const heading = document.createElement("h3");
+    heading.textContent = title;
+    const grid = document.createElement("table");
+    const header = grid.createTHead().insertRow(), body = grid.createTBody();
+    for (const column of columns) {
+      const cell = document.createElement("th");
+      cell.scope = "col"; cell.textContent = column; header.append(cell);
+    }
+    for (const values of rows) {
+      const row = body.insertRow();
+      for (const value of values) row.insertCell().textContent = value;
+    }
+    box.append(heading, grid);
+  }
+  const paper = state.mode === "paper" && state.live_trading_enabled === false;
+  text("deskMode", paper ? "Real money off · Separate accounts" : "Check stock account mode");
+  const stock = !paper ? "Check mode" : state.halted ? "Entries halted" : !state.bot?.running ?
+    "Offline" : state.bot.asleep_until ? "Waiting for market open" : "Running";
+  status("deskStock", "Stocks · " + stock, paper && state.bot?.running && !state.halted);
+  const halted = d.halted || [], fresh = Number.isFinite(d.age_s) && d.age_s < 90;
+  const current = fresh && Date.parse(d.bar) > Date.parse(state.generated_at) - 7500000;
+  const crypto = halted.includes("kill.flag") ? "Kill switch on" : halted.length ?
+    "Drawdown halt" : !Number.isFinite(d.age_s) ? "No snapshot" : !fresh ? "Stale feed" :
+    !d.bar ? "Connecting" : current ? "Running" : "Stale bar";
+  status("deskCrypto", "Crypto · " + crypto, current && !halted.length);
+  text("deskAge", Number.isFinite(d.age_s) ? "Snapshot " + d.age_s + "s ago · Hourly bar " + time(d.bar) : "");
+  const positions = d.positions || [], fills = d.fills || [];
+  const metrics = [["Crypto equity · USDT",num(d.equity)],["Cash · USDT",num(d.cash)],
+    ["Total P&L · USDT",num(d.equity-d.capital)],["Day P&L · UTC",num(d.equity-d.day_start)],
+    ["Open positions",d.positions ? positions.length + " / 3" : "—"]];
+  el("deskMetrics").replaceChildren(...metrics.map(([label,value]) => {
+    const item = document.createElement("div"), n = document.createElement("strong");
+    n.textContent = value; item.append(label,n); return item;
+  }));
+  const jobs = (d.jobs || "").split("\n").map(line => line.split(" | "))
+    .filter(row => row.length === 4 && row[2].startsWith("verdicts/"));
+  const passed = jobs.filter(row => row[3].startsWith("PASS")).length;
+  const results = jobs.length ? passed + " of " + jobs.length + " rules passed" : "Awaiting results";
+  const late = Date.parse(state.generated_at) - Date.parse(d.scan_at) > 4.25 * 3600000;
+  text("deskScan", (late ? "Scan overdue · Last scan " : "Crypto scan · ") + time(d.scan_at) +
+    " · " + results + " · Every 4 hours");
+  text("deskResearch", "Markets and strategy checks");
+  text("deskMarkets", (d.markets || []).join("\n") || "No verified market data yet.");
+  table("deskJobs","Latest rule checks",["Market","Rule","Decision"],jobs.map(r => [r[0],r[1],r[3].replace(/^KILL · /, "Rejected · ")]));
+  if (!jobs.length) text("deskJobs",d.jobs || "Waiting for the first scan.");
+  table("deskPositions","Crypto positions",["Market","Size","Mark","Stop","Strategy"],
+    positions.map(p => [p.market,num(p.size,8),num(p.mark,6),num(p.stop,6),p.id]));
+  table("deskFills","Latest crypto fills",["Time","Market","Side","Size","Price","Fees","Reason"],
+    fills.map(f => [time(f.time),f.market,f.side,num(f.size,8),num(f.price,6),num(f.fees,6),f.reason]));
+  if (!fills.length) text("deskFills",d.fills ? "No simulated fills yet." : "Fill data unavailable.");
+  text("deskAlerts",(d.alerts || []).join("\n") || "No recent risk blocks or feed alerts.");
+  text("deskBrief",d.brief || "Waiting for the first brief.");
+};
+</script>

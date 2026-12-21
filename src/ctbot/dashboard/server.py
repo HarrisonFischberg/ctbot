@@ -467,7 +467,9 @@ def make_handler(settings: Settings, port: int, assistant_client=None):
                 return self._send(403, b"forbidden", "text/plain")
             path = self.path.split("?", 1)[0]
             if path in PAGES:
-                page = PAGES[path].read_text().replace("__CTBOT_TOKEN__", token)
+                panel = INDEX.with_name("desk.html").read_text()
+                page = PAGES[path].read_text().replace("<!--PAPER_DESK-->", panel)
+                page = page.replace("__CTBOT_TOKEN__", token)
                 return self._send(200, page.encode(), "text/html; charset=utf-8")
             m = re.fullmatch(r"/fonts/([a-z0-9-]+\.woff2)", path)
             if m:  # the dashboard's bundled fonts (SIL OFL), so the page needs no font CDN

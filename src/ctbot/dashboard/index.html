@@ -591,6 +591,7 @@ main:focus { outline: none; }
   <section class="grid" aria-label="Account summary" id="kpis"></section>
 
   <section class="grid" id="cards" style="margin-top:16px">
+    <!--PAPER_DESK-->
     <div data-tab="home trading" class="card span-12 own">
       <h2>What you own <span class="count" id="posCount"></span></h2>
       <div class="own-sum" id="ownSum"></div>
@@ -2357,6 +2358,7 @@ main:focus { outline: none; }
     toast(`Saved: QQQ gauge ${j.qqq_gate ? "on" : "off"}, aggressive day trading ${j.aggressive ? "on" : "off"}. The bot picks it up next cycle.`);
   });
   function renderAll() {
+    window.renderPaperDesk?.(S);
     renderChrome(); renderModes(); renderAutopilot(); renderPromotions(); renderVariants(); renderKpis(); renderIdeas(); renderChart(); renderLimits(); renderPositions();
     renderWatchlist(); renderFills(); renderStrategies(); renderLog(); renderC2(); renderModels(); renderPostmortems(); renderThoughts(); renderFilterScore(); renderLab();
     renderRuns(); renderCatalog(); renderCompare(); renderStressWF(); renderSteps();
