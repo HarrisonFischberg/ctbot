@@ -32,17 +32,22 @@ a breached equity threshold.
   markets in the list. The engine's `--capital 10000` applies only on first use.
   All commands accept `--reports PATH`. Use the same directory each time.
   The dashboard reads only the default reports directory.
-* The scanner saves 2,400 consecutive closed Binance.US hourly bars per pair,
+* The scanner fetches 2,400 consecutive closed Binance.US hourly bars per pair and retains up to 8,760 as history grows. It also records
   top-of-book depth, Deribit funding and open interest, and CoinDesk headlines.
   Missing observations are labeled NOT VERIFIED. Price determines the regime.
   Other feeds provide context only. Check reports/research/map.md and dated notes.
-* The strategy lab rotates through five fixed templates per pair, five cards per
-  hunt. Breakout buys above the prior 12, 24 or 48 closes. Dip buys more than
-  1% below the prior 12 or 24 hour mean. Both exit on a false signal or a 2%
-  stop. The same rule runs in backtests and on the feed. Signals use closed bars.
-  Entries simulate the next open, with 10 basis points each for fees and slippage
-  per side. These are assumptions. Actual market fills can differ.
-* Parameters are fixed before scanning. The first 70% provides a baseline.
+* Five minutes after each hour the lab screens ten unseen rules on the first
+  70% only. Ten signal families, 31 filter choices including no filter and
+  237 lookbacks across the three default pairs give 220,410 combinations.
+  The search uses a fixed order, never choosing parameters based on holdout results.
+  It prioritizes training activity consistent with 100 holdout trades, then ranks
+  by training net return minus drawdown. Each screen counts toward the multiple-
+  testing penalty, including the five eliminated before the holdout. Preserve
+  both screens.csv and trials.csv. A screened rule is never recycled, even on
+  restart. When the catalog is exhausted the dashboard reports it explicitly.
+* The five finalists use the same closed-bar decisions as the engine. An entry
+  simulates the next open with a 2% protective stop, 10 basis points of fees
+  and 10 basis points of slippage per side. False signals close the position.
   The final 30% must earn a positive net return over at least 100 trades with
   t-statistic above 3, deflated Sharpe probability above 0.95 and drawdown
   below 10%. Historical returns assume full investment per rule. Portfolio
@@ -86,6 +91,6 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now ctbot-desk.service
 ```
 
-Cron runs hunts every four hours, review at 02:00 and the brief at 07:30.
+Cron runs hunts hourly at minute 05, review at 02:00 and the brief at 07:30.
 Systemd restarts the engine after failures. A kill exits cleanly and requires
 an operator restart. These files are opt-in and separate from setup-server.sh.

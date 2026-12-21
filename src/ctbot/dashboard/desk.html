@@ -15,15 +15,26 @@
 #paperDesk th, #paperDesk td { text-align:left; padding:7px 12px 7px 0; }
 #paperDesk h3 { font:600 14px var(--sans,system-ui); margin:14px 0 5px; }
 #paperDesk .desk-note { line-height:1.6; overflow-wrap:anywhere; }
+#deskJobs td:nth-child(2), #deskJobs td:last-child { white-space:normal; min-width:130px; overflow-wrap:anywhere; }
+@media(max-width:700px) {
+  #deskJobs thead { position:absolute; clip-path:inset(100%); width:1px; height:1px; overflow:hidden; }
+  #deskJobs table, #deskJobs tbody { display:block; }
+  #deskJobs tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); padding:8px 0; border-top:1px solid var(--line); }
+  #deskJobs td { display:block; padding:4px; min-width:0 !important; white-space:normal; overflow-wrap:anywhere; }
+  #deskJobs td::before { display:block; content:attr(data-label); color:var(--muted); font-size:12px; }
+  #deskJobs td:last-child { grid-column:1 / -1; }
+}
 </style>
 <div data-tab="home trading" data-sub="overview" class="card span-12 full" id="paperDesk" hidden>
   <h2>Paper trading <span class="count" id="deskMode"></span></h2>
   <div class="desk-status"><b id="deskStock"></b><b id="deskCrypto"></b><span id="deskAge"></span></div>
   <div id="deskMetrics"></div>
   <div class="desk-note" id="deskScan"></div>
+  <div class="desk-note" id="deskActivation"></div>
   <div id="deskPositions" class="desk-table"></div>
   <details><summary id="deskResearch"></summary>
     <pre id="deskMarkets"></pre>
+    <p class="desk-note" id="deskGates"></p>
     <div id="deskJobs" class="desk-table"></div>
   </details>
   <details><summary>Recent fills and risk alerts</summary>
@@ -67,7 +78,11 @@ window.renderPaperDesk = function(state) {
     }
     for (const values of rows) {
       const row = body.insertRow();
-      for (const value of values) row.insertCell().textContent = value;
+      values.forEach((value,i) => {
+        const cell = row.insertCell();
+        cell.dataset.label = columns[i];
+        cell.textContent = value;
+      });
     }
     box.append(heading, grid);
   }
@@ -93,15 +108,29 @@ window.renderPaperDesk = function(state) {
   }));
   const jobs = (d.jobs || "").split("\n").map(line => line.split(" | "))
     .filter(row => row.length === 4 && row[2].startsWith("verdicts/"));
-  const passed = jobs.filter(row => row[3].startsWith("PASS")).length;
-  const results = jobs.length ? passed + " of " + jobs.length + " rules passed" : "Awaiting results";
-  const late = Date.parse(state.generated_at) - Date.parse(d.scan_at) > 4.25 * 3600000;
-  text("deskScan", (late ? "Scan overdue · Last scan " : "Crypto scan · ") + time(d.scan_at) +
-    " · " + results + " · Every 4 hours");
+  const batch = d.discovery, rows = batch?.results || [];
+  const stamp = batch?.updated_at || d.scan_at;
+  const late = Date.parse(state.generated_at) - Date.parse(stamp) > 1.25 * 3600000;
+  const tally = batch ? batch.tested + " tested · " + batch.passed + " passed overall" :
+    jobs.length ? jobs.filter(r => r[3].startsWith("PASS")).length + " of " + jobs.length + " passed" : "Awaiting results";
+  text("deskScan", (late ? "Research overdue" : "Hourly research") + " · " + time(stamp) +
+    " · " + tally + (batch?.exhausted ? " · All available rules tested" : ""));
+  text("deskActivation", !batch ? "" : halted.length ? "New entries halted." :
+    !current ? "Waiting for a current crypto snapshot." : !batch.passed ?
+    "Waiting for a verified rule to pass." : "Paper entries require a signal and risk approval at the next hourly bar.");
   text("deskResearch", "Markets and strategy checks");
   text("deskMarkets", (d.markets || []).join("\n") || "No verified market data yet.");
-  table("deskJobs","Latest rule checks",["Market","Rule","Decision"],jobs.map(r => [r[0],r[1],r[3].replace(/^KILL · /, "Rejected · ")]));
-  if (!jobs.length) text("deskJobs",d.jobs || "Waiting for the first scan.");
+  text("deskGates", rows.length ? "Last 30% of data · Positive net return after costs · 100+ trades · Drawdown below 10% · t-stat above 3 · Deflated Sharpe (DSR) above 0.95" : "");
+  const pct = v => Number.isFinite(v) ? num(v*100) + "%" : "—";
+  if (rows.length) {
+    table("deskJobs","Latest backtests",["Market","Strategy","Trades","Net","Drawdown","t-stat","DSR","Decision"],
+      rows.map(r => [r.market,r.strategy.replaceAll("_"," ") + " · " + r.window + "h",r.trades,
+        pct(r.net_return),pct(r.drawdown),num(r.t_stat),r.trades < 100 ? "Not scored" : num(r.dsr,4),
+        r.passed ? "Passed" : "Rejected · " + r.reason.replace(/, deflated Sharpe <= 0[.]95/, r.trades < 100 ? "" : ", DSR ≤ 0.95")]));
+  } else {
+    table("deskJobs","Latest rule checks",["Market","Rule","Decision"],jobs.map(r => [r[0],r[1],r[3].replace(/^KILL · /, "Rejected · ")]));
+    if (!jobs.length) text("deskJobs",d.jobs || "Waiting for the first scan.");
+  }
   table("deskPositions","Crypto positions",["Market","Size","Mark","Stop","Strategy"],
     positions.map(p => [p.market,num(p.size,8),num(p.mark,6),num(p.stop,6),p.id]));
   table("deskFills","Latest crypto fills",["Time","Market","Side","Size","Price","Fees","Reason"],

@@ -27,7 +27,7 @@ def test_scan_keeps_evidence_and_marks_outages(monkeypatch, tmp_path):
         raise RuntimeError("untrusted response text")
 
     bars = pd.DataFrame(
-        {"close": range(100, 130)},
+        {**dict.fromkeys(["open", "high", "low", "close"], range(100, 130)), "volume": 1},
         index=pd.date_range("2024-01-01", periods=30, freq="h", tz="UTC"),
     )
     monkeypatch.setattr(scanner, "history", lambda m: bars if m == "BTC/USDT" else outage())

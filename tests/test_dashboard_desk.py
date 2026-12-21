@@ -74,3 +74,25 @@ def test_desk_rejects_indirect_reports(tmp_path):
     (tmp_path / "risk.log").write_text("2026-01-01 BLOCK private")
     (reports / "risk.log").symlink_to(tmp_path / "risk.log")
     assert _desk_reports() == {}
+
+
+def test_desk_discovery_results(tmp_path):
+    import json
+
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    file = reports / "discovery.json"
+    row = dict(market="BTC/USDT", strategy="dip", window=12, trades=70, passed=False,
+               reason="under 100 trades", net_return=-0.05, drawdown=0.1, t_stat=-2.0,
+               dsr=0, internal="private")
+    batch = dict(updated_at="2026-12-21T01:01:00+00:00", tested=100, passed=1,
+                 exhausted=False, results=[row], secret="private")
+    file.write_text(json.dumps(batch))
+    summary = _desk_reports()["discovery"]
+    assert summary["tested"] == 100 and summary["passed"] == 1
+    assert summary["results"][0]["net_return"] == -0.05
+    assert "private" not in json.dumps(summary)
+    file.write_text(json.dumps(dict(batch, passed=101)))
+    assert _desk_reports() == {}
+    file.write_text(json.dumps(dict(batch, results=[dict(row, dsr=float("nan"))])))
+    assert _desk_reports() == {}

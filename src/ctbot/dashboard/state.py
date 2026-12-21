@@ -222,6 +222,34 @@ def _desk_alerts(reports: Path) -> list[str]:
     return sorted(alerts, reverse=True)[:10]
 
 
+def _desk_discovery(text: str) -> dict[str, Any]:
+    """Only publish the latest bounded batch and aggregate counts."""
+    try:
+        batch = json.loads(text)
+        stamp = datetime.fromisoformat(batch["updated_at"])
+        tested, passed = batch["tested"], batch["passed"]
+        if (type(tested) is not int or type(passed) is not int or not 0 <= passed <= tested
+                or type(batch["exhausted"]) is not bool or not isinstance(batch["results"], list)):
+            return {}
+        rows = []
+        for row in batch["results"][:50]:
+            if (type(row["passed"]) is not bool
+                    or any(type(row[k]) is not int or row[k] < 0 for k in ("trades", "window"))
+                    or any(not isinstance(row[k], str) for k in ("market", "strategy", "reason"))):
+                return {}
+            values = {k: row.get(k) for k in ("net_return", "drawdown", "t_stat", "dsr")}
+            if any(v is not None and (type(v) not in (int, float) or not math.isfinite(v))
+                   for v in values.values()):
+                return {}
+            rows.append(dict(market=row["market"][:30], strategy=row["strategy"][:100],
+                             reason=row["reason"][:250], passed=row["passed"],
+                             trades=row["trades"], window=row["window"], **values))
+        return {"discovery": dict(updated_at=stamp.isoformat(), tested=tested, passed=passed,
+                                  exhausted=batch["exhausted"], results=rows)}
+    except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        return {}
+
+
 def _desk_reports() -> dict[str, Any]:
     reports = Path("reports")
     result: dict[str, Any] = {}
@@ -232,6 +260,9 @@ def _desk_reports() -> dict[str, Any]:
         if data:
             content = data[0]
             result[key] = content[:32768] + ("… [truncated]" if len(content) > 32768 else "")
+    discovery = _desk_file(reports / "discovery.json", 65536)
+    if discovery:
+        result.update(_desk_discovery(discovery[0]))
     snapshot = _desk_file(reports / "paper.json", 4 * 1024 * 1024)
     if snapshot:
         result.update(_desk_book(*snapshot))

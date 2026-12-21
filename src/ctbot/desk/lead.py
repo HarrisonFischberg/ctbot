@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import gates, scanner
+from . import discovery, gates, rules, scanner
 
 DEFAULT_MARKETS = ["BTC/USDT", "ETH/USDT", "SOL/USDT"]
 
@@ -40,7 +40,7 @@ def rule_card(idea, markets):
         raise ValueError("return to research for evidence")
     if idea["market"] not in markets or idea.get("timeframe", "1h") != "1h":
         raise ValueError("outside watchlist or timeframe")
-    if idea["strategy"] not in ("dip", "breakout"):
+    if idea["strategy"] not in ("dip", "breakout") and idea["strategy"] not in rules.FAMILIES:
         raise ValueError("unknown strategy")
     window, stop = idea["window"], idea["stop"]
     if type(window) is not int or not 2 <= window <= 240:
@@ -65,7 +65,16 @@ def has_evidence(root, card):
 
 def approved(root: Path) -> list[dict]:
     results = []
-    for path in sorted((root / "verdicts").glob("*.json")):
+    # Open only passes. The archive can contain years of rejected rules.
+    ledger = root / "trials.csv"
+    if not ledger.exists():
+        return []
+    with ledger.open(newline="") as stream:
+        names = sorted({r["id"] for r in csv.DictReader(stream) if r["passed"] == "True"})
+    for name in names:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
+            continue
+        path = root / "verdicts" / f"{name}.json"
         try:
             result = json.loads(path.read_text())
             if result["passed"] is not True:
@@ -124,16 +133,47 @@ def hunt(root, markets):
         if (root / "trials.csv").exists():
             with (root / "trials.csv").open(newline="") as f:
                 previous = {row["id"] for row in csv.DictReader(f)}
-        count = len(previous.union(cards))
+        count = max(len(previous.union(cards)), len(discovery.attempted(root)))
+        results = []
         for name, card in cards.items():
             prefix = f"{card['market']} | {name} | "
             update(prefix + f"queue/{name}.json | Verifier running")
             result = gates.evaluate(root, card, frames[card["market"]], planned_trials=count)
+            results.append(
+                dict(
+                    market=card["market"],
+                    strategy=card["strategy"],
+                    window=card["window"],
+                    **{
+                        k: result.get(k)
+                        for k in (
+                            "passed",
+                            "trades",
+                            "net_return",
+                            "drawdown",
+                            "t_stat",
+                            "dsr",
+                            "reason",
+                        )
+                    },
+                )
+            )
             jobs.pop()
             status = "PASS → risk" if result["passed"] else "KILL · " + result["reason"]
             update(prefix + f"verdicts/{name}.md | {status}")
         if not frames:
             raise RuntimeError("No market history available. Check research/map.md")
+        exhausted = not ideas and len(frames) == len(markets)
+        if exhausted:
+            update("Watchlist | Discovery | screens.csv | Catalog exhausted, no retests")
+        progress = dict(
+            updated_at=datetime.now(UTC).isoformat(),
+            tested=len(previous.union(cards)),
+            passed=len(approved(root)),
+            exhausted=exhausted,
+            results=results,
+        )
+        _save(root / "discovery.json", json.dumps(progress, allow_nan=False))
     except Exception as exc:
         update(f"Watchlist | Hunt | {type(exc).__name__} | Lead · investigate")
         raise

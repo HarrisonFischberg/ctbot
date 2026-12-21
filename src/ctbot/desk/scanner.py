@@ -13,11 +13,11 @@ import pandas as pd
 
 from ctbot.net import HttpSource
 
+from . import discovery, rules
+
 _NEWS = "https://www.coindesk.com/arc/outboundfeeds/rss/"
 _HOUR = 3_600_000
 _MISSING = "NOT VERIFIED"
-# Defined before looking at recent bars. Cycle over all market/template pairs.
-_RULES = (("breakout", 12), ("dip", 12), ("breakout", 24), ("dip", 24), ("breakout", 48))
 
 
 @cache
@@ -109,6 +109,26 @@ def _observe(fn, *args):
         return None, f"{datetime.now(UTC).isoformat()} {_MISSING} ({type(exc).__name__})"
 
 
+def _retain_history(path: Path, fresh: pd.DataFrame) -> pd.DataFrame:
+    """Grow the usable sample as new bars arrive. Never bridge a gap or add future data."""
+    if path.exists():
+        old = pd.read_csv(
+            path, index_col=0, parse_dates=[0], converters={c: float for c in fresh.columns}
+        )
+        if not isinstance(old.index, pd.DatetimeIndex) or old.index.tz is None:
+            raise ValueError("invalid cached timestamps")
+        prefix = old.loc[old.index < fresh.index[0]]
+        if len(prefix) and prefix.index[-1] + pd.Timedelta(hours=1) == fresh.index[0]:
+            combined = pd.concat([prefix, fresh]).tail(8760)
+            if not (combined.index[1:] - combined.index[:-1] == pd.Timedelta(hours=1)).all():
+                raise ValueError("gap in retained history")
+            fresh = combined
+    tmp = path.with_suffix(".tmp")
+    fresh.to_csv(tmp)
+    tmp.replace(path)
+    return fresh
+
+
 def scan(root: Path, markets: list[str]) -> tuple[dict[str, pd.DataFrame], list[dict]]:
     now = datetime.now(UTC)
     run = now.strftime("%Y%m%dT%H%M%S%fZ")
@@ -126,7 +146,7 @@ def scan(root: Path, markets: list[str]) -> tuple[dict[str, pd.DataFrame], list[
     }
     summary = [
         f"# Market map {run}",
-        "History uses 2,400 contiguous closed hourly bars. Price determines regime. Funding and depth only flag conflicts.",
+        "History grows from 2,400 to 8,760 contiguous closed hourly bars. Price determines regime. Funding and depth only flag conflicts.",
         "[Price](price.md) · [News](news.md) · [Funding and OI](funding.md) · [Book](book.md)",
     ]
     frames = {}
@@ -153,13 +173,13 @@ def scan(root: Path, markets: list[str]) -> tuple[dict[str, pd.DataFrame], list[
             notes["price"].append(source)
             summary.append(source)
             continue
+        bars = _retain_history(data / f"{market.replace('/', '-')}-1h.csv", bars)
         frames[market] = bars
-        bars.to_csv(data / f"{market.replace('/', '-')}-1h.csv")
         change = bars.close.iloc[-1] / bars.close.iloc[-25] - 1
         vol = bars.close.tail(25).pct_change().std()
         regime = "volatile" if vol >= 0.015 else "trending" if abs(change) >= 0.02 else "ranging"
         notes["price"].append(
-            f"{source}, through bar {bars.index[-1]}, 24h {change:+.2%}, "
+            f"{source}, {len(bars)} bars through bar {bars.index[-1]}, 24h {change:+.2%}, "
             f"hourly volatility {vol:.2%}"
         )
         flags = []
@@ -170,17 +190,8 @@ def scan(root: Path, markets: list[str]) -> tuple[dict[str, pd.DataFrame], list[
         summary.append(f"{market} {regime} ({change:+.2%} over 24h). " + ". ".join(flags))
 
     ideas = []
-    # Skip unavailable markets without changing the pre-registered rotation.
-    pairs = [(market, rule) for rule in _RULES for market in markets]
-    start = int(now.timestamp() // 14400) * 5 % len(pairs) if pairs else 0
-    for market, (strategy, window) in pairs[start:] + pairs[:start]:
-        if market not in frames:
-            continue
-        rationale = (
-            "Test whether a new high persists after costs."
-            if strategy == "breakout"
-            else "Test whether short declines revert after costs."
-        )
+    for market, strategy, window in discovery.select(root, frames, run):
+        rationale = rules.FAMILIES[strategy]
         evidence = f"research/{run}/price.md ({market}, Binance.US 1h)"
         ideas.append(
             dict(
@@ -194,8 +205,7 @@ def scan(root: Path, markets: list[str]) -> tuple[dict[str, pd.DataFrame], list[
             )
         )
         summary.append(f"- {market} 1h {strategy} {window}, stop 2%. {rationale} Source {evidence}")
-        if len(ideas) == 5:
-            break
+
     notes["map"] = summary
     for name, lines in notes.items():
         (folder / f"{name}.md").write_text("\n\n".join(lines) + "\n")
