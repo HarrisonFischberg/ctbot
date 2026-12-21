@@ -36,7 +36,7 @@ a breached equity threshold.
   top-of-book depth, Deribit funding and open interest, and CoinDesk headlines.
   Missing observations are labeled NOT VERIFIED. Price determines the regime.
   Other feeds provide context only. Check reports/research/map.md and dated notes.
-* Five minutes after each hour the lab screens ten unseen rules on the first
+* Each batch screens ten unseen rules on the first
   70% only. Ten signal families, 31 filter choices including no filter and
   237 lookbacks across the three default pairs give 220,410 combinations.
   The search uses a fixed order, never choosing parameters based on holdout results.
@@ -91,6 +91,21 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now ctbot-desk.service
 ```
 
-Cron runs hunts hourly at minute 05, review at 02:00 and the brief at 07:30.
+Cron supervises parallel research every minute, review at 02:00 and the brief at 07:30.
+A nonblocking lock prevents overlapping pools. The parallel coordinator collects
+public market data once per session. Workers reuse frozen, digest-checked inputs.
+Each group of ten advances five finalists as in a manual hunt. Groups run back
+to back, with one writer recording results in deterministic order. The deflated
+Sharpe adjustment counts all prior screens and the entire remaining planned
+catalog before the first new verdict. Exhaustion stops testing and leaves the
+hourly market refresh in place. No tested combination gets another holdout.
+
+On Linux the workers request idle CPU and I/O scheduling and single-threaded
+numeric libraries. Available CPUs and memory set concurrency. The coordinator
+checks between groups and releases workers on pressure, low disk or inodes,
+a kill flag, missing or stale paper snapshots, and from minute 59 through 01
+UTC for hourly execution. Cron retries automatically. Inspect reports/parallel.json
+for worker count, progress and pause reasons. This command needs the running
+paper engine. The manual hunt command remains a single batch.
 Systemd restarts the engine after failures. A kill exits cleanly and requires
 an operator restart. These files are opt-in and separate from setup-server.sh.

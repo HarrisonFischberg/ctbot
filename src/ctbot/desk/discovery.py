@@ -23,15 +23,20 @@ def attempted(root):
 def select(root, frames, run):
     seen = attempted(root)
     remaining = (key for key in rules.candidates(list(frames)) if key not in seen)
-    scores = []
-    for market, strategy, window in islice(remaining, 10):
-        bars = frames[market]
-        train = bars.iloc[: len(bars) * 7 // 10]
-        card = dict(market=market, strategy=strategy, window=window, stop=0.02)
-        signals = rules.target(train, card).to_numpy()
-        trades, net, dd = gates._simulate(train, signals, card["stop"], 0, len(train))
-        scores.append(dict(**card, run=run, trades=len(trades), net=net, drawdown=dd))
+    scores = [score(frames[key[0]], key, run) for key in islice(remaining, 10)]
+    return finalists(root, scores)
 
+
+def score(bars, key, run):
+    market, strategy, window = key
+    train = bars.iloc[: len(bars) * 7 // 10]
+    card = dict(market=market, strategy=strategy, window=window, stop=0.02)
+    signals = rules.target(train, card).to_numpy()
+    trades, net, dd = gates._simulate(train, signals, card["stop"], 0, len(train))
+    return dict(**card, run=run, trades=len(trades), net=net, drawdown=dd)
+
+
+def finalists(root, scores):
     # Favor activity consistent with 100 trades over 30% of the sample, then
     # net return less drawdown. Count eliminated trials before opening the holdout.
     scores.sort(key=lambda r: (r["trades"] * 3 >= 700, r["net"] - r["drawdown"]), reverse=True)

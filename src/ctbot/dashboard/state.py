@@ -250,6 +250,29 @@ def _desk_discovery(text: str) -> dict[str, Any]:
         return {}
 
 
+def _desk_parallel(text: str) -> dict[str, Any]:
+    """Publish worker telemetry only, keeping internal fields out of the dashboard."""
+    try:
+        row = json.loads(text)
+        stamps = {k: datetime.fromisoformat(row[k]) for k in ("started_at", "updated_at")}
+        if any(t.tzinfo is None for t in stamps.values()):
+            return {}
+        counts = {k: row[k] for k in ("workers", "screened", "completed")}
+        if any(type(n) is not int or n < 0 for n in counts.values()):
+            return {}
+        rate, status = row["per_minute"], row["status"]
+        if type(rate) not in (int, float) or not math.isfinite(rate) or rate < 0:
+            return {}
+        if not isinstance(status, str) or not status.strip():
+            return {}
+        return {"parallel": {
+            **{key: stamp.isoformat() for key, stamp in stamps.items()},
+            **counts, "per_minute": rate, "status": status.strip()[:100],
+        }}
+    except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        return {}
+
+
 def _desk_reports() -> dict[str, Any]:
     reports = Path("reports")
     result: dict[str, Any] = {}
@@ -260,6 +283,9 @@ def _desk_reports() -> dict[str, Any]:
         if data:
             content = data[0]
             result[key] = content[:32768] + ("… [truncated]" if len(content) > 32768 else "")
+    parallel = _desk_file(reports / "parallel.json", 4096)
+    if parallel:
+        result.update(_desk_parallel(parallel[0]))
     discovery = _desk_file(reports / "discovery.json", 65536)
     if discovery:
         result.update(_desk_discovery(discovery[0]))

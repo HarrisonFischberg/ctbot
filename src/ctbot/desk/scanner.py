@@ -129,7 +129,11 @@ def _retain_history(path: Path, fresh: pd.DataFrame) -> pd.DataFrame:
     return fresh
 
 
-def scan(root: Path, markets: list[str]) -> tuple[dict[str, pd.DataFrame], list[dict]]:
+def scan(root: Path, markets: list[str]):
+    return collect(root, markets, include_ideas=True)
+
+
+def collect(root, markets, *, include_ideas=False):
     now = datetime.now(UTC)
     run = now.strftime("%Y%m%dT%H%M%S%fZ")
     folder = root / "research" / run
@@ -190,7 +194,7 @@ def scan(root: Path, markets: list[str]) -> tuple[dict[str, pd.DataFrame], list[
         summary.append(f"{market} {regime} ({change:+.2%} over 24h). " + ". ".join(flags))
 
     ideas = []
-    for market, strategy, window in discovery.select(root, frames, run):
+    for market, strategy, window in discovery.select(root, frames, run) if include_ideas else []:
         rationale = rules.FAMILIES[strategy]
         evidence = f"research/{run}/price.md ({market}, Binance.US 1h)"
         ideas.append(
@@ -212,4 +216,4 @@ def scan(root: Path, markets: list[str]) -> tuple[dict[str, pd.DataFrame], list[
     (folder.parent / "map.md").write_text(
         f"[Latest scan]({run}/map.md)\n\n" + "\n\n".join(summary).replace("](", f"]({run}/") + "\n"
     )
-    return frames, ideas
+    return frames, ideas if include_ideas else run

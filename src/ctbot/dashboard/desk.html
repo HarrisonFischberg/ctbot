@@ -29,6 +29,7 @@
   <h2>Paper trading <span class="count" id="deskMode"></span></h2>
   <div class="desk-status"><b id="deskStock"></b><b id="deskCrypto"></b><span id="deskAge"></span></div>
   <div id="deskMetrics"></div>
+  <div class="desk-note" id="deskParallel" hidden></div>
   <div class="desk-note" id="deskScan"></div>
   <div class="desk-note" id="deskActivation"></div>
   <div id="deskPositions" class="desk-table"></div>
@@ -109,12 +110,27 @@ window.renderPaperDesk = function(state) {
   const jobs = (d.jobs || "").split("\n").map(line => line.split(" | "))
     .filter(row => row.length === 4 && row[2].startsWith("verdicts/"));
   const batch = d.discovery, rows = batch?.results || [];
-  const stamp = batch?.updated_at || d.scan_at;
-  const late = Date.parse(state.generated_at) - Date.parse(stamp) > 1.25 * 3600000;
-  const tally = batch ? batch.tested + " tested · " + batch.passed + " passed overall" :
+  const worker = d.parallel, now = Date.parse(state.generated_at);
+  const exhausted = batch?.exhausted || /exhausted/i.test(worker?.status || "");
+  el("deskParallel").hidden = !worker;
+  if (worker) {
+    const stale = now - Date.parse(worker.updated_at) > 150000;
+    const paused = !worker.workers || /paused/i.test(worker.status);
+    const label = exhausted ? "Catalog exhausted" : stale ? "Stale worker report" :
+      worker.status.charAt(0).toUpperCase() + worker.status.slice(1);
+    const pace = stale || exhausted || paused ? "" :
+      " · " + worker.workers + (worker.workers === 1 ? " worker" : " workers") +
+      " · " + num(worker.per_minute,1) + " backtests/min";
+    text("deskParallel", "Research · " + label + pace + " · " + num(worker.screened,0) +
+      " screened overall · " + num(worker.completed,0) + " backtested since " + time(worker.started_at) +
+      (stale ? " · Last update " + time(worker.updated_at) : ""));
+  }
+  const stamp = d.scan_at || batch?.updated_at;
+  const late = now - Date.parse(stamp) > 1.25 * 3600000;
+  const tally = batch ? num(batch.tested,0) + " tested · " + num(batch.passed,0) + " passed overall" :
     jobs.length ? jobs.filter(r => r[3].startsWith("PASS")).length + " of " + jobs.length + " passed" : "Awaiting results";
-  text("deskScan", (late ? "Research overdue" : "Hourly research") + " · " + time(stamp) +
-    " · " + tally + (batch?.exhausted ? " · All available rules tested" : ""));
+  text("deskScan", (late ? "Market scan overdue" : "Market scan") + " · " + time(stamp) +
+    " · " + tally + (!worker && exhausted ? " · Catalog exhausted" : ""));
   text("deskActivation", !batch ? "" : halted.length ? "New entries halted." :
     !current ? "Waiting for a current crypto snapshot." : !batch.passed ?
     "Waiting for a verified rule to pass." : "Paper entries require a signal and risk approval at the next hourly bar.");

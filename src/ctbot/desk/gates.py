@@ -4,7 +4,11 @@ import csv
 import hashlib
 import json
 import math
+import os
 import re
+from array import array
+from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
@@ -45,7 +49,7 @@ def _simulate(bars, signals, stop, start, end):
     return trades, float(equity - 1), float(drawdown)
 
 
-def _measure(bars, card, split, history, trials):
+def _measure(bars, card, split):
     signals = target(bars.copy(), card)
     if not signals.index.equals(bars.index) or signals.isna().any() or signals.dtype != bool:
         raise ValueError("unaligned or missing signals")
@@ -59,10 +63,6 @@ def _measure(bars, card, split, history, trials):
     n = len(returns)
     sd = float(np.std(returns, ddof=1)) if n > 1 else 0
     sr = float(np.mean(returns) / sd) if sd else 0
-    # Per-trade units throughout. Floor the dispersion at the null sampling
-    # variance when the trial archive is short or contains similar strategies.
-    variance = max(float(np.var([*history, sr])), 1 / max(n - 1, 1))
-    dsr = deflated_sharpe(returns, trials, variance)["dsr"] if n >= 100 else 0
     return dict(
         training_return=training,
         net_return=net,
@@ -70,7 +70,7 @@ def _measure(bars, card, split, history, trials):
         trades=n,
         sharpe=sr,
         t_stat=sr * math.sqrt(n),
-        dsr=dsr,
+        returns=returns,
     )
 
 
@@ -115,77 +115,253 @@ def _publish(root, result):
     return result
 
 
-def evaluate(root: Path, card: dict, bars: pd.DataFrame, *, planned_trials: int = 1) -> dict:
-    """Call serially. Count planned batch trials too, including rules tested later."""
-    if not re.fullmatch(r"[a-zA-Z0-9_-]+", card["id"]):
-        raise ValueError("unsafe rule id")
-    root.mkdir(parents=True, exist_ok=True)
-    ledger = root / "trials.csv"
-    previous = []
-    if ledger.exists():
-        with ledger.open(newline="") as stream:
-            previous = list(csv.DictReader(stream))
-    key = [card[k] for k in ("market", "strategy", "window", "stop")]
-    for row in previous:
-        old = json.loads(row["result"])
-        if key == [old["card"][k] for k in ("market", "strategy", "window", "stop")]:
-            return _publish(root, old)
-        if old["card"]["id"] == card["id"]:
-            raise ValueError("rule id already used")
-    trials = max(len(previous) + 1, planned_trials)
-    result = dict(
-        card=card, trials=trials, fee=FEE, slippage=SLIP, drawdown=0.0, passed=False, verified=False
+def prepare(root: Path, frames: dict[str, pd.DataFrame]) -> dict[str, Path]:
+    """Persist each immutable input once, before launching workers."""
+    folder = root / "snapshots"
+    folder.mkdir(parents=True, exist_ok=True)
+    paths = {}
+    for market, bars in frames.items():
+        payload = bars.to_csv().encode()
+        path = folder / (hashlib.sha256(payload).hexdigest() + ".csv")
+        if not path.exists():
+            tmp = path.with_suffix(".tmp")
+            tmp.write_bytes(payload)
+            tmp.replace(path)
+        paths[market] = path
+    return paths
+
+
+def _read(path):
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != path.stem:
+        raise ValueError("snapshot mismatch")
+    # Independent decodes from the same checked bytes, preserving float precision.
+    return tuple(
+        pd.read_csv(
+            BytesIO(payload),
+            index_col=0,
+            parse_dates=[0],
+            converters={k: float for k in ("open", "high", "low", "close", "volume")},
+        )
+        for _ in range(2)
     )
+
+
+_inputs = {}
+
+
+def worker_init(snapshot_paths: dict[str, Path]):
+    _inputs.clear()
+    for market, path in snapshot_paths.items():
+        _inputs[market] = (path.stem, *_read(path))
+
+
+def worker_bars(market: str) -> pd.DataFrame:
+    return _inputs[market][1]
+
+
+def _compute(card, digest, bars, replay):
     try:
         _check(bars, card)
+        _check(replay, card)
         split = len(bars) * 7 // 10
-        payload = bars.to_csv().encode()
-        digest = hashlib.sha256(payload).hexdigest()
-        snapshot = root / "snapshots" / f"{digest}.csv"
-        snapshot.parent.mkdir(exist_ok=True)
-        if not snapshot.exists():
-            snapshot.write_bytes(payload)
-        result.update(
+        metrics = _measure(bars, card, split)
+        # Compare every trade before applying any trial-dependent statistics.
+        if metrics != _measure(replay, card.copy(), split):
+            raise ValueError("verifier mismatch")
+        return dict(
+            card=card,
             start=str(bars.index[0]),
             holdout=str(bars.index[split]),
             end=str(bars.index[-1]),
             sha256=digest,
+            **metrics,
         )
-        history = [float(r["sharpe"]) for r in previous]
-        metrics = _measure(bars, card, split, history, trials)
-        if hashlib.sha256(snapshot.read_bytes()).hexdigest() != digest:
-            raise ValueError("snapshot mismatch")
-        replay = pd.read_csv(
-            snapshot, index_col=0, parse_dates=[0], converters={col: float for col in bars.columns}
-        )
-        _check(replay, card)
-        if metrics != _measure(replay, card.copy(), split, history, trials):
-            raise ValueError("verifier mismatch")
-        result.update(metrics, verified=True)
-        checks = {
-            "net return <= 0": metrics["net_return"] > 0,
-            "under 100 trades": metrics["trades"] >= 100,
-            "t-stat <= 3": metrics["t_stat"] > 3,
-            "deflated Sharpe <= 0.95": metrics["dsr"] > 0.95,
-            "drawdown >= 10%": metrics["drawdown"] < MAX_DRAWDOWN,
-        }
-        failed = [reason for reason, passed in checks.items() if not passed]
-        result.update(passed=not failed, reason=", ".join(failed) or "all gates passed")
     except ValueError as exc:
-        result["reason"] = str(exc)
-    with ledger.open("a", newline="") as stream:
-        row = dict(
-            id=card["id"],
-            passed=result["passed"],
-            reason=result["reason"],
-            sharpe=result.get("sharpe", 0),
-            result=json.dumps(result, allow_nan=False),
+        return dict(card=card, reason=str(exc))
+
+
+def compute(card: dict) -> dict:
+    """Worker-only operation. No verdict or ledger writes."""
+    return _compute(card, *_inputs[card["market"]])
+
+
+def _key(card):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", card["id"]):
+        raise ValueError("unsafe rule id")
+    return tuple(card[k] for k in ("market", "strategy", "window", "stop"))
+
+
+class Writer:
+    """Own the ledger under the research lock. Commit in proposal order."""
+
+    def __init__(self, root: Path, planned_trials: int):
+        root.mkdir(parents=True, exist_ok=True)
+        self.root = root
+        self.ledger = root / "trials.csv"
+        self.planned_trials = planned_trials
+        self.ids = set()
+        self.seen = set()
+        self.passed = 0
+        self._history = array("d")
+        if self.ledger.exists():
+            with self.ledger.open(newline="") as stream:
+                for row in csv.DictReader(stream):
+                    card = json.loads(row["result"])["card"]
+                    self.ids.add(card["id"])
+                    self.seen.add(_key(card))
+                    self.passed += row["passed"] == "True"
+                    self._history.append(float(row["sharpe"]))
+
+    @property
+    def count(self):
+        return len(self._history)
+
+    def commit(self, computed: dict) -> dict:
+        card = computed["card"]
+        key = _key(card)
+        if key in self.seen:
+            raise ValueError("rule already tested")
+        if card["id"] in self.ids:
+            raise ValueError("rule id already used")
+        trials = max(self.count + 1, self.planned_trials)
+        result = dict(
+            card=card,
+            trials=trials,
+            fee=FEE,
+            slippage=SLIP,
+            drawdown=0.0,
+            passed=False,
+            verified=False,
         )
-        writer = csv.DictWriter(stream, fieldnames=list(row))
-        if not stream.tell():
-            writer.writeheader()
-        writer.writerow(row)
-    return _publish(root, result)
+        if "reason" in computed:
+            result["reason"] = computed["reason"]
+        else:
+            metrics = computed.copy()
+            returns = metrics.pop("returns")
+            n = len(returns)
+            dsr = 0
+            if n >= 100:
+                # A contiguous buffer avoids copying the ledger into Python lists.
+                # Preserve the original np.var reduction and null sampling floor.
+                self._history.append(metrics["sharpe"])
+                try:
+                    variance = max(
+                        float(np.var(np.frombuffer(self._history, dtype=float))), 1 / (n - 1)
+                    )
+                finally:
+                    self._history.pop()
+                dsr = deflated_sharpe(returns, trials, variance)["dsr"]
+            result.update(metrics, verified=True, dsr=dsr)
+            checks = {
+                "net return <= 0": metrics["net_return"] > 0,
+                "under 100 trades": metrics["trades"] >= 100,
+                "t-stat <= 3": metrics["t_stat"] > 3,
+                "deflated Sharpe <= 0.95": dsr > 0.95,
+                "drawdown >= 10%": metrics["drawdown"] < MAX_DRAWDOWN,
+            }
+            failed = [reason for reason, passed in checks.items() if not passed]
+            result.update(passed=not failed, reason=", ".join(failed) or "all gates passed")
+        with self.ledger.open("a", newline="") as stream:
+            row = dict(
+                id=card["id"],
+                passed=result["passed"],
+                reason=result["reason"],
+                sharpe=result.get("sharpe", 0),
+                result=json.dumps(result, allow_nan=False),
+            )
+            writer = csv.DictWriter(stream, fieldnames=list(row))
+            if not stream.tell():
+                writer.writeheader()
+            writer.writerow(row)
+        self._history.append(row["sharpe"])
+        self.ids.add(card["id"])
+        self.seen.add(key)
+        self.passed += result["passed"]
+        return _publish(self.root, result)
+
+
+def evaluate(root: Path, card: dict, bars: pd.DataFrame, *, planned_trials: int = 1) -> dict:
+    """Serial compatibility path. Reuse frozen verdicts without opening another holdout."""
+    key = _key(card)
+    writer = Writer(root, planned_trials)
+    if key in writer.seen:
+        with writer.ledger.open(newline="") as stream:
+            for row in csv.DictReader(stream):
+                old = json.loads(row["result"])
+                if _key(old["card"]) == key:
+                    return _publish(root, old)
+    if card["id"] in writer.ids:
+        raise ValueError("rule id already used")
+    try:
+        _check(bars, card)
+        path = prepare(root, {card["market"]: bars})[card["market"]]
+        _, replay = _read(path)
+        computed = _compute(card, path.stem, bars, replay)
+    except ValueError as exc:
+        computed = dict(card=card, reason=str(exc))
+    return writer.commit(computed)
+
+
+@lru_cache(maxsize=2)
+def _pass_offsets(ledger: Path):
+    # Cache only locations, never permissions. The engine rereads every PASS.
+    return dict(file=None, offset=0, passes=[])
+
+
+def _ledger_line(stream):
+    raw = stream.readline()
+    if not raw.endswith(b"\n"):
+        raise ValueError("incomplete ledger row")
+    return next(csv.reader([raw.decode("utf-8")], strict=True))
+
+
+def approved_records(root: Path) -> list[dict]:
+    """Incrementally index an append-only ledger and revalidate all active passes."""
+    ledger = (root / "trials.csv").absolute()
+    cache = _pass_offsets(ledger)
+    try:
+        with ledger.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            identity = stat.st_dev, stat.st_ino
+            if _ledger_line(stream) != ["id", "passed", "reason", "sharpe", "result"]:
+                raise ValueError("unexpected ledger header")
+            if cache["file"] != identity or stat.st_size < cache["offset"]:
+                cache.update(file=identity, offset=stream.tell(), passes=[])
+            stream.seek(cache["offset"])
+            while stream.tell() < stat.st_size:
+                start = stream.tell()
+                name, status, _, _, _ = _ledger_line(stream)
+                if status == "True":
+                    cache["passes"].append(start)
+                elif status != "False":
+                    raise ValueError("invalid verdict status")
+                cache["offset"] = stream.tell()
+            results = []
+            for start in cache["passes"]:
+                stream.seek(start)
+                name, status, _, _, payload = _ledger_line(stream)
+                record = json.loads(payload)
+                if status != "True" or not isinstance(record, dict):
+                    raise ValueError("modified ledger row")
+                if (
+                    record.get("passed") is not True
+                    or record.get("verified") is not True
+                    or record["card"]["id"] != name
+                    or not re.fullmatch(r"[a-zA-Z0-9_-]+", name)
+                ):
+                    continue
+                try:
+                    current = json.loads((root / "verdicts" / f"{name}.json").read_text())
+                except (OSError, ValueError):
+                    continue
+                if current == record:
+                    results.append(record)
+            return results
+    except (OSError, ValueError, TypeError, KeyError, csv.Error, StopIteration):
+        # Keep the last complete offset on concurrent append. A replacement or
+        # truncation automatically invalidates the cached positions on next read.
+        return []
 
 
 def verified(root: Path, verdict: dict) -> bool:

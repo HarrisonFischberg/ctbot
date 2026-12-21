@@ -65,29 +65,15 @@ def has_evidence(root, card):
 
 def approved(root: Path) -> list[dict]:
     results = []
-    # Open only passes. The archive can contain years of rejected rules.
-    ledger = root / "trials.csv"
-    if not ledger.exists():
-        return []
-    with ledger.open(newline="") as stream:
-        names = sorted({r["id"] for r in csv.DictReader(stream) if r["passed"] == "True"})
-    for name in names:
-        if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
-            continue
-        path = root / "verdicts" / f"{name}.json"
+    for result in gates.approved_records(root):
         try:
-            result = json.loads(path.read_text())
-            if result["passed"] is not True:
-                continue
             card = result["card"]
-            if path.stem != card["id"] or rule_card(card, [card["market"]]) != card:
-                continue
-            if gates.verified(root, result) and has_evidence(root, card):
+            if rule_card(card, [card["market"]]) == card and has_evidence(root, card):
                 results.append(result)
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             # A corrupt verdict must not prevent exits or protective stop checks.
             continue
-    return results
+    return sorted(results, key=lambda row: row["card"]["id"])
 
 
 def hunt(root, markets):
@@ -240,7 +226,9 @@ def brief(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["hunt", "review", "brief", "engine", "kill", "consult"])
+    parser.add_argument(
+        "action", choices=["parallel", "hunt", "review", "brief", "engine", "kill", "consult"]
+    )
     parser.add_argument("--goal", default="Review the latest hourly paper hunt and its risks")
     parser.add_argument("--markets", nargs="+", default=DEFAULT_MARKETS)
     parser.add_argument("--capital", type=float, default=10000)
@@ -257,7 +245,15 @@ def main():
     if any(not re.fullmatch("[A-Z0-9]{2,15}/USDT", m) for m in args.markets):
         parser.error("Expected USDT spot pairs such as BTC/USDT")
     markets = list(dict.fromkeys(args.markets))
-    with exclusive(root, "engine" if args.action == "engine" else "research"):
+    lock = {"engine": "engine", "review": "summary", "brief": "summary"}.get(
+        args.action, "research"
+    )
+    with exclusive(root, lock):
+        if args.action == "parallel":
+            from .parallel import run_parallel
+
+            run_parallel(root, markets)
+            return
         if args.action == "engine":
             from .engine import run
 
@@ -271,7 +267,10 @@ def main():
         else:
             if args.action == "hunt":
                 hunt(root, markets)
-            print(brief(root))
+                with exclusive(root, "summary"):
+                    print(brief(root))
+            else:
+                print(brief(root))
 
 
 if __name__ == "__main__":

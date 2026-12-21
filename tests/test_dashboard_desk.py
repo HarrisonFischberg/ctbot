@@ -96,3 +96,26 @@ def test_desk_discovery_results(tmp_path):
     assert _desk_reports() == {}
     file.write_text(json.dumps(dict(batch, results=[dict(row, dsr=float("nan"))])))
     assert _desk_reports() == {}
+
+
+def test_parallel_research_progress(tmp_path):
+    import json
+
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    file = reports / "parallel.json"
+    base = dict(started_at="2026-12-21T01:01:00+00:00", updated_at="2026-12-21T01:03:00+00:00",
+                workers=2, screened=1500, completed=600, per_minute=300.0, status="running")
+    file.write_text(json.dumps(dict(base, internal="private")))
+    assert _desk_reports()["parallel"] == base
+    for status in ("paused · memory pressure", "exhausted"):
+        file.write_text(json.dumps(dict(base, workers=0, status=status)))
+        assert _desk_reports()["parallel"]["status"] == status
+    for bad in (dict(workers=-1), dict(screened=True), dict(per_minute=float("inf")),
+                dict(updated_at="bad"), dict(status=None)):
+        file.write_text(json.dumps({**base, **bad}))
+        assert _desk_reports() == {}
+    file.unlink()
+    (tmp_path / "private").write_text(json.dumps(base))
+    file.symlink_to(tmp_path / "private")
+    assert _desk_reports() == {}
